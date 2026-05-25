@@ -1,0 +1,39 @@
+# electron-builder 打包配置
+appId: com.frostblade.pvzhe-modifier
+productName: 杂交重制版修改器
+
+# 构建产物输出目录
+directories:
+  output: release
+  buildResources: buildResources
+
+# 需要打包进安装包的文件（electron-vite 构建产物输出到 out/）
+files:
+  - out/**/*
+  - "!out/renderer/assets/*.map"
+
+# Windows 平台配置
+win:
+  icon: buildResources/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+# NSIS 安装程序配置
+nsis:
+  oneClick: false             # 非一键安装，允许用户选择目录
+  allowToChangeInstallationDirectory: true
+  differentialPackage: true   # 启用增量更新，latest.yml 将包含 blockMapSize
+  installerIcon: buildResources/icon.ico
+  uninstallerIcon: buildResources/icon.ico
+  installerHeaderIcon: buildResources/icon.ico
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+
+# 自动更新发布配置（指向自托管的 Express 服务端）
+# 打包后将 release/latest.yml 复制到 server/public/ 目录
+publish:
+  provider: generic
+  url: http://127.0.0.1:13669/public
+  channel: latest

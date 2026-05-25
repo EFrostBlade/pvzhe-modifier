@@ -1,0 +1,252 @@
+/**
+ * WebSocket 中控台连接管理 Composable
+ * 职责：封装连接/断开/发消息/自动重连逻辑，暴露响应式状态供组件使用
+ */
+import { ref, computed } from 'vue'
+
+/** WebSocket 服务地址（游戏内置） */
+const WS_URL = 'ws://127.0.0.1:19826'
+/** 重连间隔（毫秒） */
+const RECONNECT_INTERVAL = 3000
+/** 最大自动重连次数 */
+const MAX_RETRY_COUNT = 5
+
+// ─── 连接状态枚举 ─────────────────────────────────────────────────────────────
+export type WsStatus = 'idle' | 'connecting' | 'open' | 'closing' | 'closed' | 'failed'
+
+// ─── 模块级状态（全局单例） ───────────────────────────────────────────────────
+const ws = ref<WebSocket | null>(null)
+const status = ref<WsStatus>('idle')
+const logs = ref<string[]>([])
+const retryCount = ref(0)
+
+/** 用户是否主动点击了断开（主动断开后不触发自动重连） */
+let manualClose = false
+/** 重连定时器 ID */
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 外部消息订阅回调（用于 useGameState 等模块接收结构化消息） */
+type MessageHandler = (data: unknown) => void
+const messageHandlers = new Set<MessageHandler>()
+
+// ─── 派生状态 ─────────────────────────────────────────────────────────────────
+const isConnected = computed(() => status.value === 'open')
+const canSend = computed(() => status.value === 'open')
+
+/** 指示灯颜色：用于 TailwindCSS 的 bg-* 类 */
+const statusColor = computed(() => {
+    switch (status.value) {
+        case 'open': return 'bg-green-500'
+        case 'connecting': return 'bg-yellow-400'
+        case 'closing': return 'bg-yellow-400'
+        case 'closed': return 'bg-red-500'
+        case 'failed': return 'bg-red-700'
+        default: return 'bg-gray-500'
+    }
+})
+
+/** 状态文字描述 */
+const statusText = computed(() => {
+    switch (status.value) {
+        case 'idle': return '未连接'
+        case 'connecting': return `连接中…${retryCount.value > 0 ? `（第 ${retryCount.value} 次重连）` : ''}`
+        case 'open': return '已连接'
+        case 'closing': return '断开中…'
+        case 'closed': return retryCount.value > 0 ? `已断开，${(RECONNECT_INTERVAL / 1000).toFixed(0)}s 后重连` : '已断开'
+        case 'failed': return `重连失败（已重试 ${MAX_RETRY_COUNT} 次）`
+        default: return ''
+    }
+})
+
+// ─── 内部：记录日志（限制最大行数，避免内存膨胀） ───────────────────────────────
+const MAX_LOG_LINES = 500
+function sanitizeLogText(text: string): string {
+    return text
+        .replace(/("control_url"\s*:\s*")[^"]*(")/gi, '$1***$2')
+        .replace(/\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b/g, '***.***.***.***')
+}
+
+function appendLog(line: string): void {
+    const time = new Date().toLocaleTimeString('zh-CN')
+    logs.value.push(`[${time}] ${sanitizeLogText(line)}`)
+    // 超出最大行数时移除最旧的记录
+    if (logs.value.length > MAX_LOG_LINES) {
+        logs.value.splice(0, logs.value.length - MAX_LOG_LINES)
+    }
+}
+
+// ─── 内部：清除重连定时器 ─────────────────────────────────────────────────────
+function clearReconnectTimer(): void {
+    if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+    }
+}
+
+// ─── 内部：创建 WebSocket 连接 ────────────────────────────────────────────────
+function createConnection(): void {
+    // 防止重复创建
+    if (ws.value && ws.value.readyState <= WebSocket.OPEN) return
+
+    status.value = 'connecting'
+    appendLog(`正在连接 ${WS_URL}…`)
+
+    let socket: WebSocket
+    try {
+        socket = new WebSocket(WS_URL)
+    } catch (err) {
+        appendLog(`创建连接失败: ${err instanceof Error ? err.message : String(err)}`)
+        scheduleReconnect()
+        return
+    }
+
+    ws.value = socket
+
+    socket.onopen = () => {
+        status.value = 'open'
+        retryCount.value = 0
+        clearReconnectTimer()
+        appendLog('连接成功 ✓')
+    }
+
+    socket.onmessage = (event: MessageEvent) => {
+        const raw = String(event.data)
+        // 尝试解析 JSON 并通知所有外部订阅者
+        try {
+            const parsed = JSON.parse(raw) as Record<string, unknown>
+            // 过滤 get_status 相关消息，不写入日志（避免每秒刷屏）
+            const isStatusMsg = parsed.cmd === 'get_status' || (parsed.event === undefined && parsed.cmd === 'get_status')
+            if (!isStatusMsg) {
+                appendLog(`← ${raw}`)
+            }
+            messageHandlers.forEach(fn => fn(parsed))
+        } catch {
+            // 非 JSON 消息，直接记录
+            appendLog(`← ${raw}`)
+        }
+    }
+
+    socket.onerror = () => {
+        // onerror 后通常会紧接 onclose，逻辑在 onclose 中处理
+        appendLog('连接出错')
+    }
+
+    socket.onclose = (event: CloseEvent) => {
+        ws.value = null
+        if (manualClose) {
+            // 用户主动关闭，不重连
+            status.value = 'idle'
+            appendLog('已主动断开连接')
+            return
+        }
+        status.value = 'closed'
+        appendLog(`连接断开（code: ${event.code}）`)
+        scheduleReconnect()
+    }
+}
+
+// ─── 内部：安排重连 ───────────────────────────────────────────────────────────
+function scheduleReconnect(): void {
+    if (retryCount.value >= MAX_RETRY_COUNT) {
+        status.value = 'failed'
+        appendLog(`已达最大重连次数（${MAX_RETRY_COUNT}），停止重连`)
+        return
+    }
+    retryCount.value++
+    appendLog(`${RECONNECT_INTERVAL / 1000}s 后进行第 ${retryCount.value} 次重连…`)
+    reconnectTimer = setTimeout(() => {
+        createConnection()
+    }, RECONNECT_INTERVAL)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 公开 API
+// ─────────────────────────────────────────────────────────────────────────────
+export function useWebSocket() {
+    /** 主动发起连接（重置重连计数） */
+    function connect(): void {
+        manualClose = false
+        retryCount.value = 0
+        clearReconnectTimer()
+        createConnection()
+    }
+
+    /** 主动断开连接 */
+    function disconnect(): void {
+        manualClose = true
+        clearReconnectTimer()
+        if (ws.value) {
+            status.value = 'closing'
+            ws.value.close()
+        } else {
+            status.value = 'idle'
+        }
+    }
+
+    /**
+     * 通过 WebSocket 发送指令
+     * @param msg 消息文本
+     * @returns 是否发送成功
+     */
+    function sendMessage(msg: string): boolean {
+        const trimmed = msg.trim()
+        if (!trimmed) return false
+        if (!ws.value || ws.value.readyState !== WebSocket.OPEN) {
+            appendLog('✗ 发送失败：连接未建立')
+            return false
+        }
+        ws.value.send(trimmed)
+        appendLog(`→ ${trimmed}`)
+        return true
+    }
+
+    /**
+     * 发送 JSON 命令（自动序列化并记录日志）
+     * @returns 是否发送成功
+     */
+    function sendJSON(obj: Record<string, unknown>): boolean {
+        const text = JSON.stringify(obj)
+        if (!ws.value || ws.value.readyState !== WebSocket.OPEN) {
+            appendLog('✗ 发送失败：连接未建立')
+            return false
+        }
+        ws.value.send(text)
+        // 过滤 get_status 心跳，不写入日志
+        if (obj.cmd !== 'get_status') {
+            appendLog(`→ ${text}`)
+        }
+        return true
+    }
+
+    /**
+     * 注册外部消息处理器（接收解析后的 JSON 对象）
+     * @returns 取消注册的清理函数
+     */
+    function onMessage(handler: MessageHandler): () => void {
+        messageHandlers.add(handler)
+        return () => { messageHandlers.delete(handler) }
+    }
+
+    /** 清空日志 */
+    function clearLogs(): void {
+        logs.value = []
+    }
+
+    return {
+        // 状态
+        status,
+        statusColor,
+        statusText,
+        isConnected,
+        canSend,
+        retryCount,
+        logs,
+        // 方法
+        connect,
+        disconnect,
+        sendMessage,
+        sendJSON,
+        onMessage,
+        clearLogs
+    }
+}

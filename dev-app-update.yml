@@ -1,0 +1,4 @@
+provider: generic
+url: http://127.0.0.1:13669/public
+channel: latest
+updaterCacheDirName: pvzhe-modifier-updater

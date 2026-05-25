@@ -1,0 +1,148 @@
+/**
+ * Preload 预加载脚本
+ * 职责：通过 contextBridge 将 Main 进程能力安全地暴露给渲染进程
+ *
+ * 安全约束：
+ *   - 只暴露明确白名单内的功能，绝不暴露整个 ipcRenderer 对象
+ *   - 所有推送事件的监听器注册后返回清理函数（防内存泄漏）
+ */
+import { contextBridge, ipcRenderer } from 'electron'
+
+// ─── 类型定义（同时供 Main 进程的 app-updater.ts 引用） ───────────────────────
+export interface ModDownloadProgress {
+    percent: number
+    transferred: number
+    total: number
+}
+
+export type UpdaterEvent =
+    | { event: 'checking' }
+    | { event: 'available'; version: string; releaseDate: string }
+    | { event: 'notAvailable'; version: string }
+    | { event: 'progress'; percent: number; bytesPerSecond: number; transferred: number; total: number }
+    | { event: 'downloaded'; version: string }
+    | { event: 'error'; message: string }
+
+export interface IpcResult {
+    success: boolean
+    message: string
+}
+
+// ─── 暴露给渲染进程的 API 对象 ─────────────────────────────────────────────────
+const api = {
+
+    // ── 文件系统：选择游戏 EXE ────────────────────────────────────────────
+    /**
+     * 打开原生文件选择对话框，选择游戏 EXE
+     * @returns 选中的 EXE 绝对路径，取消则返回 null
+     */
+    selectGameExe: (): Promise<string | null> => {
+        return ipcRenderer.invoke('dialog:selectGameExe')
+    },
+
+    // ── 游戏启动 ─────────────────────────────────────────────────────────────
+    /**
+     * 启动游戏 EXE，可选指定渲染驱动
+     * @param exePath EXE 绝对路径
+     * @param driver  渲染驱动（空字符串 = 默认; 'opengl3'|'opengl3_angle'|'vulkan'|'d3d12'）
+     */
+    launchGame: (exePath: string, driver: string): Promise<IpcResult> => {
+        return ipcRenderer.invoke('game:launch', exePath, driver)
+    },
+
+    /**
+     * 用资源管理器打开 Godot 存档目录
+     */
+    openSaveDir: (): Promise<IpcResult> => {
+        return ipcRenderer.invoke('game:openSaveDir')
+    },
+
+    // ── Mod 管理 ──────────────────────────────────────────────────────────────
+    /**
+     * 将内置 WsCheat.pck 安装到游戏目录的 Mods/ 文件夹
+     * @param gameDir 游戏安装目录绝对路径
+     */
+    installMod: (gameDir: string): Promise<IpcResult> => {
+        return ipcRenderer.invoke('mod:install', gameDir)
+    },
+
+    /**
+     * 检查是否有新版 Mod 可用
+     * @param gameDir 可选，传入则对比本地版本
+     */
+    checkModUpdate: (gameDir?: string): Promise<{
+        hasUpdate: boolean
+        latestVersion: string
+        downloadUrl: string
+        localVersion: string
+    }> => {
+        return ipcRenderer.invoke('mod:checkUpdate', gameDir)
+    },
+
+    /**
+     * 下载并安装新版 Mod（期间会触发 onModDownloadProgress 回调）
+     * @param gameDir 游戏安装目录
+     * @param downloadUrl 下载地址
+     */
+    downloadMod: (gameDir: string, downloadUrl: string): Promise<IpcResult> => {
+        return ipcRenderer.invoke('mod:download', gameDir, downloadUrl)
+    },
+
+    // ── 应用信息与自更新 ──────────────────────────────────────────────────────
+    /**
+     * 获取当前启动器版本号
+     */
+    getAppVersion: (): Promise<string> => {
+        return ipcRenderer.invoke('app:getVersion')
+    },
+
+    /**
+     * 触发启动器自身更新检查
+     * 结果通过 onUpdaterEvent 回调推送
+     */
+    checkAppUpdate: (): Promise<void> => {
+        return ipcRenderer.invoke('app:checkUpdate')
+    },
+
+    /**
+     * 退出应用并安装已下载的新版本
+     */
+    installAppUpdate: (): Promise<void> => {
+        return ipcRenderer.invoke('app:installUpdate')
+    },
+
+    // ── 事件监听（Main → Renderer 单向推送） ──────────────────────────────────
+    /**
+     * 监听 Mod 下载进度
+     * @param callback 进度数据回调
+     * @returns 清理函数（组件卸载时调用，防止内存泄漏）
+     */
+    onModDownloadProgress: (callback: (data: ModDownloadProgress) => void): (() => void) => {
+        const listener = (_event: Electron.IpcRendererEvent, data: ModDownloadProgress) => {
+            callback(data)
+        }
+        ipcRenderer.on('mod:downloadProgress', listener)
+        // 返回清理函数
+        return () => {
+            ipcRenderer.removeListener('mod:downloadProgress', listener)
+        }
+    },
+
+    /**
+     * 监听启动器更新器事件（checking/available/notAvailable/progress/downloaded/error）
+     * @param callback 事件数据回调
+     * @returns 清理函数
+     */
+    onUpdaterEvent: (callback: (data: UpdaterEvent) => void): (() => void) => {
+        const listener = (_event: Electron.IpcRendererEvent, data: UpdaterEvent) => {
+            callback(data)
+        }
+        ipcRenderer.on('updater:event', listener)
+        return () => {
+            ipcRenderer.removeListener('updater:event', listener)
+        }
+    }
+}
+
+// 将 api 对象挂载到 window.api（渲染进程通过 window.api.xxx 调用）
+contextBridge.exposeInMainWorld('api', api)

@@ -1,0 +1,104 @@
+# 杂交重制版修改器
+
+一个面向《植物大战僵尸杂交重制版》的 Electron 桌面修改器客户端。项目使用 Vue 3、TypeScript、Tailwind CSS 与 electron-vite 构建，通过游戏内 WsCheat Mod 暴露的本地 WebSocket API 与游戏通信。
+
+> 本项目仅包含客户端代码。服务端、构建产物、依赖目录和发布包不属于公开仓库内容。
+
+## 功能概览
+
+- 游戏路径选择、启动与 Mod 安装/更新管理
+- WebSocket 中控台：连接本机游戏、查看日志、发送 JSON 指令
+- 常用战斗修改：阳光、金币、无冷却、免费种植、时停、透视、解锁等
+- 场地编辑：放置植物/僵尸、卡槽内容和费用/冷却修改
+- 场上实体修改：植物、僵尸、射弹的运行时属性查询、筛选、批量修改与动作执行
+- 基础配置修改：植物、僵尸、射弹的配置字段编辑，影响后续生成的同类对象
+- FireComponent 编辑：射速、子弹类型、检测规则、发射规则和基础覆盖管理
+- 联机大厅前端：对接本机 WsCheat relay API 和外部 relay 控制面
+
+## 技术栈
+
+- Electron 31
+- Vue 3
+- TypeScript
+- Vite / electron-vite
+- Tailwind CSS
+- electron-builder / electron-updater
+
+## 环境要求
+
+- Node.js 20 或更高版本
+- npm
+- Windows x64
+- 已安装并可运行的游戏本体
+- 游戏内已加载兼容版本的 WsCheat Mod
+
+## 本地开发
+
+安装依赖：
+
+```powershell
+npm install
+```
+
+启动开发环境：
+
+```powershell
+npm run dev
+```
+
+类型检查：
+
+```powershell
+npm run typecheck
+```
+
+构建渲染进程和主进程产物：
+
+```powershell
+npm run build
+```
+
+打包 Windows 安装程序：
+
+```powershell
+npm run electron:build
+```
+
+## 项目结构
+
+```text
+buildResources/                 应用图标等打包资源
+src/main/                       Electron 主进程
+src/preload/                    预加载脚本与安全桥接 API
+src/renderer/                   Vue 前端界面
+src/renderer/src/components/    修改器功能组件
+src/renderer/src/composables/   WebSocket、游戏状态和功能状态封装
+```
+
+## WebSocket 连接
+
+客户端默认连接本机 WsCheat WebSocket：
+
+```text
+ws://127.0.0.1:19826
+```
+
+请先启动游戏并确认 Mod 已加载，再在客户端中连接。联机大厅功能还需要兼容的 relay 后端控制面地址。
+
+自动更新和 Mod 更新默认使用本地占位更新源 `http://127.0.0.1:13669`。如果你自行部署更新服务，可在运行或打包环境中设置 `PVZHE_UPDATE_SERVER` 指向自己的服务地址。
+
+## Mod 相关声明
+
+本仓库不包含 WsCheat Mod 文件、服务端实现或 Mod 逆向资料。Mod 内可能包含对游戏结构、协议或运行时行为的逆向信息，不适宜作为公开仓库内容发布。
+
+如需研究 Mod 与游戏之间的兼容接口，请基于你本地合法取得并安装的游戏与 Mod 文件自行分析；相关文件通常位于游戏目录的 `Mods` 文件夹中。
+
+## 安全与隐私
+
+- 请不要提交私有文档、服务器配置、密钥、令牌或包含个人信息的日志。
+- 推送公开仓库前建议运行 `git status --ignored=matching --short docs server release out node_modules`，确认敏感目录仍处于忽略状态。
+- 联机相关日志会尽量隐藏 token、payload 和完整公网 IP，但仍建议避免公开原始调试日志。
+
+## 许可证
+
+本项目使用 MIT License 开源，详见 [LICENSE](LICENSE)。

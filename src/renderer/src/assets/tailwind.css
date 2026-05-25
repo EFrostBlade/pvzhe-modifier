@@ -1,0 +1,26 @@
+/* TailwindCSS 三层样式注入入口 */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 全局基础样式 */
+@layer base {
+
+  html,
+  body {
+    @apply h-full bg-gray-900 text-gray-100 antialiased;
+  }
+
+  #app {
+    @apply h-full;
+  }
+}
+
+/* 自定义工具类 */
+@layer utilities {
+
+  /* 日志文本域样式：等宽字体、深色背景 */
+  .log-textarea {
+    @apply font-mono text-xs bg-gray-950 text-green-400 border border-gray-700 rounded p-2 resize-none;
+  }
+}
