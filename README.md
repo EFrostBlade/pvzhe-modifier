@@ -83,9 +83,9 @@ src/renderer/src/composables/   WebSocket、游戏状态和功能状态封装
 ws://127.0.0.1:19826
 ```
 
-请先启动游戏并确认 Mod 已加载，再在客户端中连接。联机大厅功能还需要兼容的 relay 后端控制面地址。
+请先启动游戏并确认 Mod 已加载，再在客户端中连接。联机大厅使用构建时内置的 relay 后端控制面地址，普通用户侧不需要在界面中配置该地址。
 
-自动更新和 Mod 更新默认使用本地占位更新源 `http://127.0.0.1:13669`。如果你自行部署更新服务，可在运行或打包环境中设置 `PVZHE_UPDATE_SERVER` 指向自己的服务地址。
+自动更新、Mod 更新和 relay 后端地址默认使用公开占位配置。自行部署服务时，可参考 `.env.example` 创建本地 `.env.local`，通过 `PVZHE_UPDATE_SERVER` 和 `PVZHE_RELAY_CONTROL_URL` 在开发或打包时内置自己的服务地址。
 
 ## Mod 相关声明
 

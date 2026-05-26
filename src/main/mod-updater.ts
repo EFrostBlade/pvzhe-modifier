@@ -16,7 +16,11 @@ import {
 import { join } from 'path'
 import { net, type BrowserWindow } from 'electron'
 
-const DEFAULT_UPDATE_SERVER = 'http://127.0.0.1:13669'
+declare const __PVZHE_UPDATE_SERVER__: string
+
+const DEFAULT_UPDATE_SERVER = typeof __PVZHE_UPDATE_SERVER__ === 'string'
+    ? __PVZHE_UPDATE_SERVER__
+    : 'http://127.0.0.1:13669'
 const UPDATE_SERVER = (process.env['PVZHE_UPDATE_SERVER'] || DEFAULT_UPDATE_SERVER).replace(/\/$/, '')
 const VERSION_FILE = 'version.json'
 

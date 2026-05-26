@@ -29,7 +29,6 @@ const {
   disconnectLocal,
   ensureLocalConnection,
   refreshStatus,
-  saveConfig,
   connectBackend,
   disconnectBackend,
   refreshRooms,
@@ -221,21 +220,12 @@ function commandBusy(cmd: string): boolean {
 
         <section class="rounded-lg border border-gray-700 bg-gray-900 p-4 space-y-3">
           <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold text-gray-200">后端配置</h3>
+            <h3 class="text-sm font-semibold text-gray-200">联机服务</h3>
             <span class="rounded-full px-2 py-0.5 text-[11px] font-medium" :class="relayState.control_connected ? 'bg-blue-900/70 text-blue-200' : 'bg-gray-700 text-gray-300'">
               {{ relayState.control_connected ? '控制面在线' : '控制面离线' }}
             </span>
           </div>
-          <form class="space-y-3" @submit.prevent="saveConfig">
-            <label class="block text-xs text-gray-400">
-              控制面 URL
-              <input
-                v-model="configForm.controlUrl"
-                type="text"
-                class="mt-1 w-full rounded-lg border border-gray-700 bg-gray-950 px-3 py-2 text-sm text-gray-100 outline-none transition-colors focus:border-blue-500"
-                placeholder="wss://relay.example.com/v1/control"
-              />
-            </label>
+          <form class="space-y-3" @submit.prevent="connectBackend">
             <div class="grid grid-cols-[1fr_104px] gap-2">
               <label class="block text-xs text-gray-400">
                 玩家名
@@ -260,19 +250,11 @@ function commandBusy(cmd: string): boolean {
               <span>自动重连后端</span>
               <input v-model="configForm.autoReconnect" type="checkbox" class="h-4 w-4 accent-blue-500" />
             </label>
-            <div class="grid grid-cols-2 gap-2">
-              <button
-                type="submit"
-                :disabled="!canSaveConfig || commandBusy('relay_config')"
-                class="rounded-lg bg-blue-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-600 disabled:opacity-40 disabled:cursor-not-allowed"
-              >保存配置</button>
-              <button
-                type="button"
-                @click="connectBackend"
-                :disabled="!canConnectBackend || commandBusy('relay_connect')"
-                class="rounded-lg bg-green-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-green-600 disabled:opacity-40 disabled:cursor-not-allowed"
-              >连接后端</button>
-            </div>
+            <button
+              type="submit"
+              :disabled="!canConnectBackend || commandBusy('relay_config') || commandBusy('relay_connect')"
+              class="w-full rounded-lg bg-green-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-green-600 disabled:opacity-40 disabled:cursor-not-allowed"
+            >{{ commandBusy('relay_config') || commandBusy('relay_connect') ? '连接中...' : '连接联机服务' }}</button>
             <button
               type="button"
               @click="disconnectBackend"

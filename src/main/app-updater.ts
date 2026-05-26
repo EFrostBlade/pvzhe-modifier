@@ -6,7 +6,11 @@ import { autoUpdater } from 'electron-updater'
 import type { BrowserWindow } from 'electron'
 import type { UpdaterEvent } from '../preload/index'
 
-const DEFAULT_UPDATE_SERVER = 'http://127.0.0.1:13669'
+declare const __PVZHE_UPDATE_SERVER__: string
+
+const DEFAULT_UPDATE_SERVER = typeof __PVZHE_UPDATE_SERVER__ === 'string'
+    ? __PVZHE_UPDATE_SERVER__
+    : 'http://127.0.0.1:13669'
 
 function getUpdateFeedUrl(): string {
     const server = process.env['PVZHE_UPDATE_SERVER'] || DEFAULT_UPDATE_SERVER

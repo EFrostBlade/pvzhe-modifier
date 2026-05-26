@@ -63,7 +63,11 @@ export interface RelayError {
     message: string
 }
 
-const DEFAULT_CONTROL_URL = 'wss://relay.example.com/v1/control'
+declare const __PVZHE_RELAY_CONTROL_URL__: string
+
+const DEFAULT_CONTROL_URL = typeof __PVZHE_RELAY_CONTROL_URL__ === 'string'
+    ? __PVZHE_RELAY_CONTROL_URL__
+    : 'wss://relay.example.com/v1/control'
 const MAX_EVENT_LOGS = 160
 
 function createDefaultRelayStatus(): RelayStatus {
@@ -119,6 +123,7 @@ const roomFilter = reactive({
 
 let initialized = false
 let nextLogId = 1
+let connectAfterConfig = false
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -202,7 +207,7 @@ function normalizeRoom(value: unknown): RelayRoom | null {
 }
 
 function syncConfig(data: Record<string, unknown>): void {
-    if (typeof data.control_url === 'string') configForm.controlUrl = data.control_url
+    configForm.controlUrl = DEFAULT_CONTROL_URL
     if (typeof data.relay_region === 'string') configForm.relayRegion = data.relay_region
     if (typeof data.player_name === 'string') configForm.playerName = data.player_name
     if (typeof data.auto_reconnect === 'boolean') configForm.autoReconnect = data.auto_reconnect
@@ -351,7 +356,7 @@ export function useRelayLobby() {
 
     function saveConfig(): boolean {
         return sendRelayCommand('relay_config', {
-            control_url: configForm.controlUrl.trim() || DEFAULT_CONTROL_URL,
+            control_url: DEFAULT_CONTROL_URL,
             relay_region: configForm.relayRegion.trim() || 'auto',
             player_name: configForm.playerName.trim() || 'Player',
             auto_reconnect: configForm.autoReconnect
@@ -359,7 +364,10 @@ export function useRelayLobby() {
     }
 
     function connectBackend(): boolean {
-        return sendRelayCommand('relay_connect')
+        connectAfterConfig = true
+        const sent = saveConfig()
+        if (!sent) connectAfterConfig = false
+        return sent
     }
 
     function disconnectBackend(): boolean {
@@ -474,6 +482,7 @@ export function useRelayLobby() {
             const payload = isRecord(data.data) ? data.data : null
 
             if (status === 'error') {
+                if (cmd === 'relay_config') connectAfterConfig = false
                 const code = asString(data.code, 'backend_error')
                 setRelayError(code, message)
                 pushLog('错误', `${code}：${message || '命令执行失败'}`, 'error')
@@ -491,6 +500,10 @@ export function useRelayLobby() {
 
             if (cmd === 'relay_config') {
                 pushLog('配置', message || '联机配置已更新', 'success')
+                if (connectAfterConfig) {
+                    connectAfterConfig = false
+                    sendRelayCommand('relay_connect')
+                }
             } else if (cmd !== 'relay_status') {
                 pushLog('命令', message || `${cmd} 已受理`, 'success')
             }
