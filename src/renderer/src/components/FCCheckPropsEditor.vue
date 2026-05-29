@@ -7,6 +7,7 @@
 import { ref, watch } from 'vue'
 import SectionCard from './SectionCard.vue'
 import type { FCCheckItem, FCProjectileRef } from '../composables/useGameState'
+import { propertyTitle } from '../utils/propertyTooltips'
 
 const props = withDefaults(defineProps<{
   checks?: FCCheckItem[]
@@ -93,7 +94,7 @@ function doApply() {
       <!-- 编辑表单 -->
       <div class="grid grid-cols-2 gap-x-6 gap-y-2">
         <div class="flex items-center gap-2">
-          <span class="text-xs text-gray-400 shrink-0 w-32">继承父碰撞</span>
+          <span class="text-xs text-gray-400 shrink-0 w-32" :title="propertyTitle('useParentCollision', '继承父碰撞')">继承父碰撞</span>
           <select v-model="checkValues.useParentCollision" class="flex-1 px-2 py-0.5 bg-gray-600 rounded text-xs outline-none">
             <option value="">—</option>
             <option value="true">true</option>
@@ -101,7 +102,7 @@ function doApply() {
           </select>
         </div>
         <div class="flex items-center gap-2">
-          <span class="text-xs text-gray-400 shrink-0 w-32">碰撞标志(flags)</span>
+          <span class="text-xs text-gray-400 shrink-0 w-32" :title="propertyTitle('collisionFlags', '碰撞标志(flags)')">碰撞标志(flags)</span>
           <input
             v-model="checkValues.collisionFlags"
             type="number" step="1"

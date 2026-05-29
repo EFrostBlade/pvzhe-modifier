@@ -5,7 +5,7 @@
  *   左侧固定栏 — 游戏路径选择 + 启动器 + Mod 管理
  *   右侧主区域 — Tab 导航：中控台 / 植物修改 / 僵尸修改 / 场地修改 / 卡槽修改
  */
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import GameDirSelector from './components/GameDirSelector.vue'
 import GameLauncher from './components/GameLauncher.vue'
 import ModManager from './components/ModManager.vue'
@@ -18,8 +18,36 @@ import ZombiePanel from './components/ZombiePanel.vue'
 import ProjectilePanel from './components/ProjectilePanel.vue'
 import FireComponentPanel from './components/FireComponentPanel.vue'
 import RelayLobby from './components/RelayLobby.vue'
+import AboutPage from './components/AboutPage.vue'
+import { useGameState } from './composables/useGameState'
+import { useSavedGameConfig } from './composables/useSavedGameConfig'
 
 const appVersion = ref('')
+const { isConnected, lastMessage, lastMessageType } = useGameState()
+const {
+  savedConfigCount, autoApplySavedConfig, savedConfigMessage, savedConfigMessageType,
+  applySavedGameConfig, clearSavedGameConfig,
+} = useSavedGameConfig()
+
+const toastMessage = computed(() => savedConfigMessage.value || lastMessage.value)
+const toastType = computed(() => savedConfigMessage.value ? savedConfigMessageType.value : lastMessageType.value)
+const appliedSavedThisConnection = ref(false)
+
+watch(isConnected, connected => {
+  if (!connected) {
+    appliedSavedThisConnection.value = false
+    return
+  }
+  if (!appliedSavedThisConnection.value && autoApplySavedConfig.value && savedConfigCount.value > 0) {
+    appliedSavedThisConnection.value = true
+    setTimeout(() => applySavedGameConfig(), 300)
+  }
+})
+
+function clearSavedConfigWithConfirm() {
+  if (savedConfigCount.value === 0) return
+  if (window.confirm('清空所有已保存的配置修改？')) clearSavedGameConfig()
+}
 
 onMounted(async () => {
   try {
@@ -38,6 +66,7 @@ const TABS = [
   { id: 'zombie',      label: '僵尸修改' },
   { id: 'projectile',    label: '射弹修改' },
   { id: 'firecomponent', label: '开火组件' },
+  { id: 'about',       label: '关于' },
 ] as const
 
 type TabId = typeof TABS[number]['id']
@@ -73,12 +102,12 @@ const activeTab = ref<TabId>('console')
       <div class="flex-1 min-w-0 flex flex-col">
 
         <!-- Tab 导航栏 -->
-        <nav class="flex gap-1 mb-3 shrink-0">
+        <nav class="mb-3 flex shrink-0 flex-wrap gap-1 rounded-xl border border-gray-800 bg-gray-950/40 p-1">
           <button
             v-for="tab in TABS"
             :key="tab.id"
             @click="activeTab = tab.id"
-            class="px-4 py-1.5 rounded-lg text-sm font-medium transition-colors"
+            class="shrink-0 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors"
             :class="activeTab === tab.id
               ? 'bg-gray-700 text-white'
               : 'text-gray-500 hover:text-gray-300 hover:bg-gray-800'"
@@ -86,6 +115,23 @@ const activeTab = ref<TabId>('console')
             {{ tab.label }}
           </button>
         </nav>
+
+        <div v-if="savedConfigCount > 0" class="mb-3 flex shrink-0 items-center gap-3 rounded-lg border border-emerald-900/60 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-100">
+          <span class="font-medium">已保存 {{ savedConfigCount }} 条配置修改</span>
+          <label class="flex items-center gap-1.5 text-emerald-200/80">
+            <input v-model="autoApplySavedConfig" type="checkbox" class="accent-emerald-500" />
+            连接后自动应用
+          </label>
+          <button
+            @click="applySavedGameConfig"
+            :disabled="!isConnected"
+            class="ml-auto rounded bg-emerald-700 px-2.5 py-1 text-white hover:bg-emerald-600 disabled:opacity-40"
+          >立即应用</button>
+          <button
+            @click="clearSavedConfigWithConfirm"
+            class="rounded bg-gray-700 px-2.5 py-1 text-gray-200 hover:bg-gray-600"
+          >清空保存</button>
+        </div>
 
         <!-- Tab 内容区 -->
         <div class="flex-1 min-h-0 flex flex-col">
@@ -98,10 +144,21 @@ const activeTab = ref<TabId>('console')
           <ZombiePanel           v-show="activeTab === 'zombie'"     class="flex-1 min-h-0" />
           <ProjectilePanel       v-show="activeTab === 'projectile'"   class="flex-1 min-h-0" />
           <FireComponentPanel  v-show="activeTab === 'firecomponent'" class="flex-1 min-h-0" />
+          <AboutPage             v-show="activeTab === 'about'"      :app-version="appVersion" class="flex-1 min-h-0" />
         </div>
 
       </div>
     </main>
+
+    <div
+      v-if="toastMessage"
+      class="fixed bottom-4 right-4 z-50 max-w-[32rem] rounded-lg border px-4 py-2 text-sm shadow-xl"
+      :class="toastType === 'error'
+        ? 'border-red-700 bg-red-950 text-red-100'
+        : 'border-emerald-700 bg-emerald-950 text-emerald-100'"
+    >
+      {{ toastMessage }}
+    </div>
 
   </div>
 </template>

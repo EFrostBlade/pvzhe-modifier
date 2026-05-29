@@ -15,7 +15,7 @@ import FCCheckPropsEditor     from './FCCheckPropsEditor.vue'
 
 const {
   isConnected, gameStatus, fieldFCPlants, configProjectiles,
-  queryFireComponents, setFireRate, resetFireRate,
+  queryFireComponents, setFireRate,
   setBulletType, setFireProps, setFireProjectileProps, setCheckProps,
 } = useGameState()
 
@@ -80,7 +80,7 @@ function entityFilter() {
 function onRateApply(p: { interval?: number; scale?: number }) {
   setFireRate({ ...p, fire_component_id: selectedFCId.value }, entityFilter())
 }
-function onRateReset() { resetFireRate(entityFilter()) }
+function onRateReset() { setFireRate({ reset: true, fire_component_id: selectedFCId.value }, entityFilter()) }
 function onBulletApply(p: { bullet?: string; random?: boolean; random_pool?: string[]; check_id: number }) {
   setBulletType({ ...p, fire_component_id: selectedFCId.value }, entityFilter())
 }

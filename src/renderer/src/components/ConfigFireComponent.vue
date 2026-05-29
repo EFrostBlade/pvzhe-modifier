@@ -43,6 +43,11 @@ function toggleFC(id: number) {
 // 当切换植物时重置展开状态
 watch(selectedKey, () => { expandedFC.value = new Set([0]) })
 
+function poolBulletLabel(item: { name?: string; bullet?: string; weight?: number }): string {
+  const name = item.name || item.bullet || '-'
+  return item.weight === undefined ? name : `${name}(${item.weight})`
+}
+
 function bulletLabel(fc: FireComponentData): string {
   const checks = fc.checks ?? []
   if (!checks.length) return '无检测'
@@ -212,7 +217,7 @@ function bulletLabel(fc: FireComponentData): string {
                         子弹: <span class="text-yellow-300">{{ ch.projectile.bullet }}</span>
                       </template>
                       <template v-else-if="ch.projectile?.type === 'weight'">
-                        随机池: <span class="text-yellow-300">{{ ch.projectile.bullets?.map(b => b.name).join(', ') }}</span>
+                        随机池: <span class="text-yellow-300">{{ ch.projectile.bullets?.map(poolBulletLabel).join(', ') || '空' }}</span>
                       </template>
                       <template v-else>继承基础子弹</template>
                     </div>

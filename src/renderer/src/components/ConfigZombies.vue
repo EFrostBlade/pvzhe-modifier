@@ -5,8 +5,11 @@
  */
 import { ref, computed, watch } from 'vue'
 import { useGameState } from '../composables/useGameState'
+import { useSavedGameConfig } from '../composables/useSavedGameConfig'
+import { propertyTitle } from '../utils/propertyTooltips'
 
 const { isConnected, configZombies, queryConfigZombies, modifyConfigZombies } = useGameState()
+const { saveGameConfigCommand } = useSavedGameConfig()
 
 const searchConfig = ref('')
 const selectedKey  = ref<string | null>(null)
@@ -19,9 +22,15 @@ const hasDetail = computed(() =>
 
 function selectConfig(key: string) {
   selectedKey.value = key
-  if (!(configZombies.value.find(c => c.packetName === key) as any)?.hitpoints) {
+  editFields.value = {}
+  baselineFields.value = {}
+  formError.value = ''
+  const item = configZombies.value.find(c => c.packetName === key) as any
+  if (item?.hitpoints === undefined) {
     isLoadingDetail.value = true
     queryConfigZombies({ name: key })
+  } else {
+    isLoadingDetail.value = false
   }
 }
 
@@ -40,6 +49,8 @@ const selected = computed(() =>
 )
 
 const editFields = ref<Record<string, string>>({})
+const baselineFields = ref<Record<string, string>>({})
+const formError = ref('')
 
 function formatEditValue(value: unknown) {
   if (value === null || value === undefined) return ''
@@ -47,9 +58,9 @@ function formatEditValue(value: unknown) {
   return String(value)
 }
 
-function parseJsonValue(raw: string) {
+function parseJsonValue(raw: string, key: string) {
   try { return JSON.parse(raw) }
-  catch { return raw }
+  catch { throw new Error(`${labelForKey(key)} 需要填写合法 JSON`) }
 }
 
 const numericProps = [
@@ -57,8 +68,6 @@ const numericProps = [
   { key: 'hitpointsNearDeath', label: '濒死生命' },
   { key: 'height', label: '高度' },
   { key: 'homeWorld', label: '所属世界' },
-  { key: 'warnningLineFliter', label: '警戒行过滤' },
-  { key: 'sleepTime', label: '睡眠时间' },
   { key: 'cost', label: '费用' },
   { key: 'costNight', label: '夜晚费用' },
   { key: 'costRise', label: '费用增量' },
@@ -75,6 +84,11 @@ const numericProps = [
   { key: 'unUseBuffFlags', label: '未使用Buff' },
   { key: 'physiqueTypeFlags', label: '体质标志' },
   { key: 'elementFlags', label: '元素标志' },
+  { key: 'explosionHurt', label: '爆炸伤害' },
+  { key: 'smashHurt', label: '碾压伤害' },
+  { key: 'dragHurt', label: '拖动伤害' },
+  { key: 'spikeHurt', label: '尖刺伤害' },
+  { key: 'biteHurt', label: '咬伤' },
 ]
 
 const overrideProps = [
@@ -87,15 +101,16 @@ const overrideProps = [
 ]
 
 const boolProps = [
-  { key: 'explosionHurt', label: '爆炸伤害' },
-  { key: 'smashHurt', label: '碾压伤害' },
-  { key: 'dragHurt', label: '拖动伤害' },
-  { key: 'spikeHurt', label: '尖刺伤害' },
-  { key: 'biteHurt', label: '咬伤' },
+  { key: 'warnningLineFliter', label: '警戒行过滤' },
+  { key: 'canDragIntoWater', label: '可拖入水' },
+  { key: 'canImitate', label: '可模仿' },
+  { key: 'canCopy', label: '可复制' },
   { key: 'canSpawnPlantfood', label: '能触发植物食品' },
+  { key: 'preview', label: '预览生成' },
 ]
 
 const textProps = [
+  { key: 'sleepTime', label: '睡眠时间' },
   { key: 'impactAudio', label: '受击音效' },
 ]
 
@@ -111,6 +126,14 @@ const allPropKeys = [
   ...textProps.map(p => p.key),
   ...jsonProps.map(p => p.key),
 ]
+const propLabelMap = new Map([
+  ...numericProps, ...overrideProps, ...boolProps, ...textProps, ...jsonProps,
+].map(p => [p.key, p.label]))
+const dirtyKeys = computed(() => allPropKeys.filter(key => editFields.value[key] !== baselineFields.value[key]))
+
+function labelForKey(key: string) {
+  return propLabelMap.get(key) ?? key
+}
 const boolKeySet = new Set(boolProps.map(p => p.key))
 const textKeySet = new Set(textProps.map(p => p.key))
 const jsonKeySet = new Set(jsonProps.map(p => p.key))
@@ -124,11 +147,15 @@ watch(selected, (c) => {
     f[key] = formatEditValue(v)
   }
   editFields.value = f
+  baselineFields.value = { ...f }
+  formError.value = ''
 })
 
 function applyModify() {
   const props: Record<string, unknown> = {}
-  for (const key of allPropKeys) {
+  formError.value = ''
+  if (!hasDetail.value || isLoadingDetail.value) return
+  for (const key of dirtyKeys.value) {
     const raw = editFields.value[key]
     if (raw === '' || raw === undefined) continue
     if (boolKeySet.has(key)) {
@@ -136,16 +163,34 @@ function applyModify() {
     } else if (textKeySet.has(key)) {
       props[key] = raw
     } else if (jsonKeySet.has(key)) {
-      props[key] = parseJsonValue(raw)
+      try {
+        props[key] = parseJsonValue(raw, key)
+      } catch (err) {
+        formError.value = err instanceof Error ? err.message : String(err)
+        return
+      }
     } else {
       const n = Number(raw)
-      if (!isNaN(n)) props[key] = n
+      if (Number.isNaN(n)) {
+        formError.value = `${labelForKey(key)} 需要填写数字`
+        return
+      }
+      props[key] = n
     }
   }
-  if (Object.keys(props).length === 0) return
+  if (Object.keys(props).length === 0) {
+    formError.value = dirtyKeys.value.length ? '修改项为空，不会提交' : '没有需要提交的修改'
+    return
+  }
   const filter = modifyScope.value === 'selected' && selectedKey.value
     ? { name: selectedKey.value } : undefined
   modifyConfigZombies(props, filter)
+  saveGameConfigCommand({
+    id: `modify_config_zombies:${filter?.name ?? '*'}`,
+    label: filter ? `僵尸配置 ${selected.value?.display ?? filter.name}` : '全部僵尸配置',
+    command: filter ? { cmd: 'modify_config_zombies', props, filter } : { cmd: 'modify_config_zombies', props },
+  })
+  baselineFields.value = { ...editFields.value }
 }
 </script>
 
@@ -186,7 +231,7 @@ function applyModify() {
 
       <!-- 右：属性编辑 -->
       <div class="flex-1 min-w-0 flex flex-col gap-2 overflow-hidden">
-        <template v-if="selected">
+        <template v-if="selected && hasDetail">
           <div class="flex items-center justify-between shrink-0">
             <div class="flex items-center gap-2">
               <div>
@@ -216,7 +261,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">数值属性</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in numericProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-24 shrink-0">{{ p.label }}</span>
+                  <span class="text-xs text-gray-400 w-24 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
                   <input v-model="editFields[p.key]"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs text-right font-mono outline-none focus:ring-1 focus:ring-blue-500" />
                 </div>
@@ -228,7 +273,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">覆盖值（空=不修改）</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in overrideProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-28 shrink-0">{{ p.label }}</span>
+                  <span class="text-xs text-gray-400 w-28 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
                   <input v-model="editFields[p.key]" placeholder="null"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs text-right font-mono outline-none focus:ring-1 focus:ring-blue-500" />
                 </div>
@@ -240,7 +285,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">布尔属性</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in boolProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-28 shrink-0">{{ p.label }}</span>
+                  <span class="text-xs text-gray-400 w-28 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
                   <select v-model="editFields[p.key]"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs outline-none">
                     <option value="true">true</option>
@@ -255,7 +300,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">文本属性</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in textProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-28 shrink-0">{{ p.label }}</span>
+                  <span class="text-xs text-gray-400 w-28 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
                   <input v-model="editFields[p.key]"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs font-mono outline-none focus:ring-1 focus:ring-blue-500" />
                 </div>
@@ -267,7 +312,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">复合属性（JSON）</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in jsonProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-28 shrink-0">{{ p.label }}</span>
+                  <span class="text-xs text-gray-400 w-28 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
                   <input v-model="editFields[p.key]" placeholder="[] / {} / 值"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs font-mono outline-none focus:ring-1 focus:ring-blue-500" />
                 </div>
@@ -276,15 +321,20 @@ function applyModify() {
           </div>
 
           <div class="shrink-0 pt-1">
-            <button @click="applyModify" :disabled="!isConnected"
+            <button @click="applyModify" :disabled="!isConnected || isLoadingDetail || dirtyKeys.length === 0"
               class="w-full py-2 bg-green-600 hover:bg-green-500 rounded-lg text-sm font-medium disabled:opacity-40">
-              应用修改
+              {{ dirtyKeys.length > 0 ? `应用 ${dirtyKeys.length} 项修改` : '没有待应用修改' }}
             </button>
+            <p v-if="formError" class="mt-1 text-xs text-red-400 text-center">{{ formError }}</p>
             <p v-if="modifyScope === 'all'" class="mt-1 text-xs text-orange-400 text-center">
               ⚠ 将修改全部僵尸配置（不影响已在场上的僵尸）
             </p>
           </div>
         </template>
+
+        <div v-else-if="selected" class="flex-1 flex items-center justify-center text-blue-400 text-sm">
+          加载配置详情中...
+        </div>
 
         <div v-else class="flex-1 flex items-center justify-center text-gray-500 text-sm">
           从左侧选择僵尸配置查看/编辑属性

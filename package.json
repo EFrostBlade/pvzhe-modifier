@@ -1,6 +1,6 @@
 {
     "name": "pvzhe-modifier",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "description": "杂交重制版修改器",
     "license": "MIT",
     "main": "out/main/index.js",

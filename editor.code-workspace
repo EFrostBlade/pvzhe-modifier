@@ -1,0 +1,16 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../pvzhe_network/pvzhe_network"
+		}
+	],
+	"settings": {
+		"chat.tools.terminal.autoApprove": {
+			"New-Object": true,
+			"npx vue-tsc": true
+		}
+	}
+}

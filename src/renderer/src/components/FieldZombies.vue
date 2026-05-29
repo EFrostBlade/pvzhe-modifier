@@ -6,6 +6,7 @@
 import { ref, watch, onUnmounted, computed } from 'vue'
 import { useGameState } from '../composables/useGameState'
 import { persistRef } from '../composables/usePersist'
+import { propertyTitle } from '../utils/propertyTooltips'
 
 const {
   isConnected, gameStatus, fieldZombies, selectedFieldZombie, zombies,
@@ -76,6 +77,7 @@ const editableProps = [
   { key: 'hitpointsBase', label: '基础生命' },
   { key: 'hitpointsNearDeath', label: '濒死生命' },
   { key: 'height', label: '高度' },
+  { key: 'impactAudio', label: '受击音效' },
   { key: 'zombiePhysique', label: '僵尸体质' },
   { key: 'hitpointScale', label: '血量倍数' },
   { key: 'dealHurtScale', label: '伤害倍数' },
@@ -111,7 +113,7 @@ const editableProps = [
   { key: 'inWater', label: '在水中' },
   { key: 'iceSpeedDown', label: '冰冻减速' },
   { key: 'canProjectileCheck', label: '检测射弹' },
-  { key: 'canCarray', label: '能携带' },
+  { key: 'canCarry', label: '能携带' },
   { key: 'isUnlimitedFire', label: '无限射击' },
   { key: 'allLineCheck', label: '全行检测' },
   { key: 'canMowerMove', label: '可被小车移动' },
@@ -134,15 +136,27 @@ watch(() => (selected.value as any)?.[editKey.value], (v) => {
 
 // 修改范围
 const modifyScope = ref<'selected' | 'filter' | 'all'>('selected')
+const modifyError = ref('')
+
+const modifyBlockedReason = computed(() => {
+  if (modifyScope.value === 'selected' && selectedIid.value === null) return '请先从左侧选择僵尸'
+  if (modifyScope.value === 'filter' && !filterName.value.trim()) return '按筛选修改前需要先输入筛选名称'
+  return ''
+})
 
 function getModifyFilter() {
   if (modifyScope.value === 'selected' && selectedIid.value !== null) return { iid: selectedIid.value }
-  if (modifyScope.value === 'filter') return filterName.value ? { name: filterName.value } : undefined
+  if (modifyScope.value === 'filter') return { name: filterName.value.trim() }
   return undefined
 }
 
 function applyModify() {
   if (!editKey.value) return
+  if (modifyBlockedReason.value) {
+    modifyError.value = modifyBlockedReason.value
+    return
+  }
+  modifyError.value = ''
   let parsed: unknown = editVal.value
   if (editVal.value === 'true') parsed = true
   else if (editVal.value === 'false') parsed = false
@@ -152,6 +166,11 @@ function applyModify() {
 }
 
 function batchModify(props: Record<string, unknown>) {
+  if (modifyBlockedReason.value) {
+    modifyError.value = modifyBlockedReason.value
+    return
+  }
+  modifyError.value = ''
   modifyZombies(props, getModifyFilter())
   setTimeout(doQuery, 200)
 }
@@ -180,16 +199,11 @@ const booleanProps = [
   { key: 'keepAlive', label: '保持存活' },
   { key: 'canCollection', label: '能收集' },
   { key: 'canBeCollection', label: '能被收集' },
-  { key: 'explosionHurt', label: '爆炸伤害' },
-  { key: 'smashHurt', label: '碾压伤害' },
-  { key: 'dragHurt', label: '拖动伤害' },
-  { key: 'spikeHurt', label: '尖刺伤害' },
-  { key: 'biteHurt', label: '咬伤' },
   { key: 'invisible', label: '隐形' },
   { key: 'inWater', label: '在水中' },
   { key: 'iceSpeedDown', label: '冰冻减速' },
   { key: 'canProjectileCheck', label: '检测射弹' },
-  { key: 'canCarray', label: '能携带' },
+  { key: 'canCarry', label: '能携带' },
   { key: 'isUnlimitedFire', label: '无限射击' },
   { key: 'allLineCheck', label: '全行检测' },
   { key: 'canMowerMove', label: '可被小车移动' },
@@ -201,6 +215,10 @@ const booleanProps = [
 ] as const
 const boolPropKeys = new Set<string>(booleanProps.map(p => p.key))
 const isBoolKey = computed(() => boolPropKeys.has(editKey.value))
+
+const textProps = [
+  { key: 'impactAudio', label: '受击音效' },
+] as const
 
 // 动作范围
 const actionScope = ref<'selected' | 'all'>('selected')
@@ -228,6 +246,11 @@ const numericProps = [
   { key: 'config_smashAttack', label: '碾压攻击' },
   { key: 'config_physique', label: '体质' },
   { key: 'collisionFlags', label: '碰撞标志' },
+  { key: 'explosionHurt', label: '爆炸伤害' },
+  { key: 'smashHurt', label: '碾压伤害' },
+  { key: 'dragHurt', label: '拖动伤害' },
+  { key: 'spikeHurt', label: '尖刺伤害' },
+  { key: 'biteHurt', label: '咬伤' },
 ] as const
 
 </script>
@@ -296,8 +319,19 @@ const numericProps = [
             <div class="text-xs text-gray-400 mb-2 font-semibold">数值属性</div>
             <div class="grid grid-cols-2 gap-x-4 gap-y-1">
               <div v-for="np in numericProps" :key="np.key" class="flex items-center gap-2 text-sm">
-                <span class="text-gray-400 w-28 shrink-0">{{ np.label }}</span>
+                <span class="text-gray-400 w-28 shrink-0" :title="propertyTitle(np.key, np.label)">{{ np.label }}</span>
                 <span class="text-gray-300 font-mono">{{ (selected as any)[np.key] }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 文本属性 -->
+          <div class="bg-gray-700/50 rounded-lg p-3">
+            <div class="text-xs text-gray-400 mb-2 font-semibold">文本属性</div>
+            <div class="grid grid-cols-2 gap-x-4 gap-y-1">
+              <div v-for="tp in textProps" :key="tp.key" class="flex items-center gap-2 text-sm min-w-0">
+                <span class="text-gray-400 w-28 shrink-0" :title="propertyTitle(tp.key, tp.label)">{{ tp.label }}</span>
+                <span class="text-gray-300 font-mono truncate">{{ (selected as any)[tp.key] || '-' }}</span>
               </div>
             </div>
           </div>
@@ -307,7 +341,7 @@ const numericProps = [
             <div class="text-xs text-gray-400 mb-2 font-semibold">状态属性</div>
             <div class="grid grid-cols-2 gap-x-4 gap-y-1">
               <div v-for="bp in booleanProps" :key="bp.key" class="flex items-center gap-2 text-sm">
-                <span class="text-gray-400 w-28 shrink-0">{{ bp.label }}</span>
+                <span class="text-gray-400 w-28 shrink-0" :title="propertyTitle(bp.key, bp.label)">{{ bp.label }}</span>
                 <span class="font-mono" :class="(selected as any)[bp.key] ? 'text-green-400' : 'text-gray-500'">
                   {{ (selected as any)[bp.key] }}
                 </span>
@@ -327,15 +361,18 @@ const numericProps = [
               </div>
             </div>
             <div class="flex items-center gap-2">
-              <select v-model="editKey" class="px-2 py-1 bg-gray-600 rounded text-sm flex-1">
-                <option v-for="p in editableProps" :key="p.key" :value="p.key">{{ p.label }} ({{ p.key }})</option>
+              <select v-model="editKey" class="px-2 py-1 bg-gray-600 rounded text-sm flex-1" :title="propertyTitle(editKey)">
+                <option v-for="p in editableProps" :key="p.key" :value="p.key" :title="propertyTitle(p.key, p.label)">{{ p.label }} ({{ p.key }})</option>
               </select>
               <select v-if="isBoolKey" v-model="editVal" class="px-2 py-1 bg-gray-600 rounded text-sm w-32">
                 <option value="true">true</option>
                 <option value="false">false</option>
               </select>
               <input v-else v-model="editVal" placeholder="值" class="px-2 py-1 bg-gray-600 rounded text-sm w-32" />
-              <button @click="applyModify" class="px-3 py-1 text-sm bg-green-600 hover:bg-green-500 rounded shrink-0">应用</button>
+              <button @click="applyModify" :disabled="!!modifyBlockedReason" class="px-3 py-1 text-sm bg-green-600 hover:bg-green-500 rounded shrink-0 disabled:opacity-40">应用</button>
+            </div>
+            <div v-if="modifyError || modifyBlockedReason" class="mt-1 text-xs text-red-400">
+              {{ modifyError || modifyBlockedReason }}
             </div>
             <div v-if="modifyScope !== 'selected'" class="mt-1 text-xs text-orange-400">
               {{ modifyScope === 'all' ? '⚠ 将修改场上全部僵尸' : '⚠ 将修改符合筛选条件的所有僵尸' }}

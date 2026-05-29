@@ -6,6 +6,7 @@
 import { ref, watch, onUnmounted, computed } from 'vue'
 import { useGameState } from '../composables/useGameState'
 import { persistRef } from '../composables/usePersist'
+import { propertyTitle } from '../utils/propertyTooltips'
 
 const {
   isConnected, gameStatus, fieldProjectiles, selectedFieldProjectile,
@@ -131,15 +132,27 @@ watch(() => (selected.value as any)?.[editKey.value], (v) => {
 })
 
 const modifyScope = ref<'selected' | 'filter' | 'all'>('selected')
+const modifyError = ref('')
+
+const modifyBlockedReason = computed(() => {
+  if (modifyScope.value === 'selected' && selectedIid.value === null) return '请先从左侧选择射弹'
+  if (modifyScope.value === 'filter' && !filterConfigName.value.trim()) return '按筛选修改前需要先输入 config_name 筛选'
+  return ''
+})
 
 function getModifyFilter() {
   if (modifyScope.value === 'selected' && selectedIid.value !== null) return { iid: selectedIid.value }
-  if (modifyScope.value === 'filter') return filterConfigName.value ? { config_name: filterConfigName.value } : undefined
+  if (modifyScope.value === 'filter') return { config_name: filterConfigName.value.trim() }
   return undefined
 }
 
 function applyModify() {
   if (!editKey.value) return
+  if (modifyBlockedReason.value) {
+    modifyError.value = modifyBlockedReason.value
+    return
+  }
+  modifyError.value = ''
   let parsed: unknown = editVal.value
   if (editVal.value === 'true') parsed = true
   else if (editVal.value === 'false') parsed = false
@@ -149,6 +162,11 @@ function applyModify() {
 }
 
 function batchModify(props: Record<string, unknown>) {
+  if (modifyBlockedReason.value) {
+    modifyError.value = modifyBlockedReason.value
+    return
+  }
+  modifyError.value = ''
   modifyProjectiles(props, getModifyFilter())
   setTimeout(doQuery, 200)
 }
@@ -231,7 +249,7 @@ function doAction(action: string) {
             <div class="text-xs text-gray-400 mb-2 font-semibold">数值属性</div>
             <div class="grid grid-cols-2 gap-x-4 gap-y-1">
               <div v-for="np in numericProps" :key="np.key" class="flex items-center gap-2 text-sm">
-                <span class="text-gray-400 w-28 shrink-0">{{ np.label }}</span>
+                <span class="text-gray-400 w-28 shrink-0" :title="propertyTitle(np.key, np.label)">{{ np.label }}</span>
                 <span class="text-gray-300 font-mono">{{ (selected as any)[np.key] }}</span>
               </div>
             </div>
@@ -242,7 +260,7 @@ function doAction(action: string) {
             <div class="text-xs text-gray-400 mb-2 font-semibold">状态属性</div>
             <div class="grid grid-cols-2 gap-x-4 gap-y-1">
               <div v-for="bp in booleanProps" :key="bp.key" class="flex items-center gap-2 text-sm">
-                <span class="text-gray-400 w-28 shrink-0">{{ bp.label }}</span>
+                <span class="text-gray-400 w-28 shrink-0" :title="propertyTitle(bp.key, bp.label)">{{ bp.label }}</span>
                 <span class="font-mono" :class="(selected as any)[bp.key] ? 'text-green-400' : 'text-gray-500'">
                   {{ (selected as any)[bp.key] }}
                 </span>
@@ -255,7 +273,7 @@ function doAction(action: string) {
             <div class="text-xs text-gray-400 mb-2 font-semibold">只读属性</div>
             <div class="grid grid-cols-2 gap-x-4 gap-y-1">
               <div v-for="rp in readOnlyProps" :key="rp.key" class="flex items-center gap-2 text-sm min-w-0">
-                <span class="text-gray-400 w-28 shrink-0">{{ rp.label }}</span>
+                <span class="text-gray-400 w-28 shrink-0" :title="propertyTitle(rp.key, rp.label)">{{ rp.label }}</span>
                 <span class="text-gray-300 font-mono truncate">{{ formatValue((selected as any)[rp.key]) }}</span>
               </div>
             </div>
@@ -273,15 +291,18 @@ function doAction(action: string) {
               </div>
             </div>
             <div class="flex items-center gap-2">
-              <select v-model="editKey" class="px-2 py-1 bg-gray-600 rounded text-sm flex-1">
-                <option v-for="p in editableProps" :key="p.key" :value="p.key">{{ p.label }} ({{ p.key }})</option>
+              <select v-model="editKey" class="px-2 py-1 bg-gray-600 rounded text-sm flex-1" :title="propertyTitle(editKey)">
+                <option v-for="p in editableProps" :key="p.key" :value="p.key" :title="propertyTitle(p.key, p.label)">{{ p.label }} ({{ p.key }})</option>
               </select>
               <select v-if="isBoolKey" v-model="editVal" class="px-2 py-1 bg-gray-600 rounded text-sm w-32">
                 <option value="true">true</option>
                 <option value="false">false</option>
               </select>
               <input v-else v-model="editVal" placeholder="值" class="px-2 py-1 bg-gray-600 rounded text-sm w-32" />
-              <button @click="applyModify" class="px-3 py-1 text-sm bg-green-600 hover:bg-green-500 rounded shrink-0">应用</button>
+              <button @click="applyModify" :disabled="!!modifyBlockedReason" class="px-3 py-1 text-sm bg-green-600 hover:bg-green-500 rounded shrink-0 disabled:opacity-40">应用</button>
+            </div>
+            <div v-if="modifyError || modifyBlockedReason" class="mt-1 text-xs text-red-400">
+              {{ modifyError || modifyBlockedReason }}
             </div>
             <div v-if="modifyScope !== 'selected'" class="mt-1 text-xs text-orange-400">
               {{ modifyScope === 'all' ? '⚠ 将修改场上全部射弹' : '⚠ 将修改符合筛选条件的所有射弹' }}

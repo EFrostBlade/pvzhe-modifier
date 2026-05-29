@@ -70,6 +70,7 @@ export interface FieldPlantEntity {
     hitpointsBase: number
     hitpointsNearDeath: number
     height: number
+    impactAudio: string
     hitpointScale: number
     dealHurtScale: number
     isChests: boolean
@@ -84,11 +85,11 @@ export interface FieldPlantEntity {
     keepAlive: boolean
     canCollection: boolean
     canBeCollection: boolean
-    explosionHurt: boolean
-    smashHurt: boolean
-    dragHurt: boolean
-    spikeHurt: boolean
-    biteHurt: boolean
+    explosionHurt: number
+    smashHurt: number
+    dragHurt: number
+    spikeHurt: number
+    biteHurt: number
     collisionFlags: number
     maskFlags: number
     unUseBuffFlags: number
@@ -103,6 +104,7 @@ export interface FieldPlantEntity {
     inWater: boolean
     iceSpeedDown: boolean
     canProjectileCheck: boolean
+    canCarry: boolean
     canCarray: boolean
     isUnlimitedFire: boolean
     allLineCheck: boolean
@@ -134,6 +136,7 @@ export interface FieldZombieEntity {
     hitpointsBase: number
     hitpointsNearDeath: number
     height: number
+    impactAudio: string
     zombiePhysique: number
     hitpointScale: number
     dealHurtScale: number
@@ -149,11 +152,11 @@ export interface FieldZombieEntity {
     keepAlive: boolean
     canCollection: boolean
     canBeCollection: boolean
-    explosionHurt: boolean
-    smashHurt: boolean
-    dragHurt: boolean
-    spikeHurt: boolean
-    biteHurt: boolean
+    explosionHurt: number
+    smashHurt: number
+    dragHurt: number
+    spikeHurt: number
+    biteHurt: number
     collisionFlags: number
     maskFlags: number
     unUseBuffFlags: number
@@ -168,6 +171,7 @@ export interface FieldZombieEntity {
     inWater: boolean
     iceSpeedDown: boolean
     canProjectileCheck: boolean
+    canCarry: boolean
     canCarray: boolean
     isUnlimitedFire: boolean
     allLineCheck: boolean
@@ -242,7 +246,7 @@ export interface ConfigProjectileItem {
 export interface FCProjectileRef {
     type: 'single' | 'weight' | 'base'
     bullet?: string
-    bullets?: Array<{ name: string; weight?: number }>
+    bullets?: Array<{ name?: string; bullet?: string; weight?: number }>
 }
 
 export interface FCCheckItem {
@@ -533,6 +537,7 @@ export function useGameState() {
     function unlockAllCards() { cmd({ cmd: 'unlock_all_cards' }) }
     function unlockAllCostumes() { cmd({ cmd: 'unlock_all_costumes' }) }
     function unlockAllLevels() { cmd({ cmd: 'unlock_all_levels' }) }
+    function completeAllDailyChallenges() { cmd({ cmd: 'complete_all_daily_challenges' }) }
 
     // ─── 战斗修改开关 ────────────────────────────────────────────────────────
     function setNoFail(enabled: boolean) { cmd({ cmd: 'set_no_fail', enabled }) }
@@ -736,7 +741,7 @@ export function useGameState() {
         // 阳光/金币
         addSun, setSun, addCoin,
         // 解锁
-        unlockAllCards, unlockAllCostumes, unlockAllLevels,
+        unlockAllCards, unlockAllCostumes, unlockAllLevels, completeAllDailyChallenges,
         // 战斗
         setNoFail, setNoCost, setNoCooldown, setFreePlace, pauseSpawn, setTimeStop,
         setFogVision, setVaseVision, setPlantColumn, setFreeSeedbank, instantWin,

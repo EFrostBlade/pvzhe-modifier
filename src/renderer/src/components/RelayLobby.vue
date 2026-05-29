@@ -160,7 +160,6 @@ function commandBusy(cmd: string): boolean {
     <div class="flex items-start justify-between gap-4 shrink-0">
       <div>
         <h2 class="text-base font-semibold text-white">联机大厅</h2>
-        <p class="text-xs text-gray-500 mt-1">本机 WebSocket：ws://localhost:19826</p>
       </div>
       <div class="flex items-center gap-2 rounded-lg border border-gray-700 bg-gray-900 px-3 py-2">
         <span class="w-2.5 h-2.5 rounded-full" :class="[statusColor, isConnected ? 'animate-pulse' : '']" />

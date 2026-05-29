@@ -103,7 +103,6 @@ const pendingCommand = ref('')
 const roomListLoading = ref(false)
 
 const configForm = reactive({
-    controlUrl: DEFAULT_CONTROL_URL,
     relayRegion: 'auto',
     playerName: 'Player',
     autoReconnect: true
@@ -207,7 +206,6 @@ function normalizeRoom(value: unknown): RelayRoom | null {
 }
 
 function syncConfig(data: Record<string, unknown>): void {
-    configForm.controlUrl = DEFAULT_CONTROL_URL
     if (typeof data.relay_region === 'string') configForm.relayRegion = data.relay_region
     if (typeof data.player_name === 'string') configForm.playerName = data.player_name
     if (typeof data.auto_reconnect === 'boolean') configForm.autoReconnect = data.auto_reconnect

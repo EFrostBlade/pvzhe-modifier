@@ -13,7 +13,7 @@ const {
   addSun, setSun, addCoin,
   setNoFail, setNoCost, setNoCooldown, setFreePlace, pauseSpawn, setTimeStop,
   setFogVision, setVaseVision, setPlantColumn, setFreeSeedbank,
-  instantWin, unlockAllCards, unlockAllCostumes, unlockAllLevels,
+  instantWin, unlockAllCards, unlockAllCostumes, unlockAllLevels, completeAllDailyChallenges,
   getStatus
 } = useGameState()
 
@@ -261,6 +261,9 @@ watch(isConnected, (connected) => {
         <button @click="unlockAllLevels()" :disabled="!isConnected"
           class="rounded-lg px-4 py-2 text-sm font-medium bg-purple-700 hover:bg-purple-600 text-white
                  disabled:opacity-40 disabled:cursor-not-allowed">解锁全部关卡</button>
+        <button @click="completeAllDailyChallenges()" :disabled="!isConnected"
+          class="rounded-lg px-4 py-2 text-sm font-medium bg-purple-700 hover:bg-purple-600 text-white
+                 disabled:opacity-40 disabled:cursor-not-allowed">完成全部每日挑战</button>
       </div>
     </section>
 

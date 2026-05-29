@@ -9,6 +9,7 @@
  */
 import { ref, computed, watch } from 'vue'
 import { useGameState, type FireComponentData } from '../composables/useGameState'
+import { useSavedGameConfig, type SavedGameConfigCommand } from '../composables/useSavedGameConfig'
 import PlantNameSelect from './PlantNameSelect.vue'
 import FCRateEditor           from './FCRateEditor.vue'
 import FCBulletEditor         from './FCBulletEditor.vue'
@@ -23,6 +24,7 @@ const {
   setBaseFireProjectileProps, setBaseCheckProps,
   clearBaseOverrides, queryBaseOverrides, queryConfigFireComponents,
 } = useGameState()
+const { saveGameConfigCommand, removeSavedGameConfigCommands } = useSavedGameConfig()
 
 // ── 目标设置 ──────────────────────────────────────────────────────────────────
 const targetName  = ref('')
@@ -57,27 +59,61 @@ function baseParams(extra: Record<string, unknown>): Record<string, unknown> {
   return p
 }
 
+function targetLabel(): string {
+  if (!targetName.value.trim()) return '全局'
+  return targetItem.value?.display || targetName.value.trim()
+}
+
+function savedBaseId(cmd: string, params: Record<string, unknown>): string {
+  return [
+    cmd,
+    String(params.name ?? '*'),
+    String(params.fire_component_id ?? -1),
+    String(params.check_id ?? ''),
+    String(params.fp_id ?? ''),
+  ].join(':')
+}
+
+function saveBaseCommand(cmd: string, params: Record<string, unknown>, label: string): void {
+  saveGameConfigCommand({
+    id: savedBaseId(cmd, params),
+    label,
+    command: { cmd, params },
+  })
+}
+
 // ── 事件处理器 ────────────────────────────────────────────────────────────────
 function onRateApply(p: { interval?: number; scale?: number }) {
-  setBaseFireRate(baseParams(p))
+  const params = baseParams(p)
+  setBaseFireRate(params)
+  saveBaseCommand('set_base_fire_rate', params, `${targetLabel()} 基础射速覆盖`)
 }
 function onRateReset() {
   // base reset = clear fire_rate type for the target
   clearBaseOverrides(targetName.value.trim()
     ? { name: targetName.value.trim(), type: 'fire_rate' }
     : { type: 'fire_rate' })
+  removeSavedBaseOverrides(targetName.value.trim(), 'fire_rate')
 }
 function onBulletApply(p: { bullet?: string; random?: boolean; random_pool?: string[]; check_id: number }) {
-  setBaseBulletType(baseParams(p))
+  const params = baseParams(p)
+  setBaseBulletType(params)
+  saveBaseCommand('set_base_bullet_type', params, `${targetLabel()} 基础子弹覆盖`)
 }
 function onPropsApply(props: Record<string, unknown>) {
-  setBaseFireProps(baseParams({ props }))
+  const params = baseParams({ props })
+  setBaseFireProps(params)
+  saveBaseCommand('set_base_fire_props', params, `${targetLabel()} FC 属性覆盖`)
 }
 function onFPApply(p: { fp_id: number; props: Record<string, unknown> }) {
-  setBaseFireProjectileProps(baseParams({ fp_id: p.fp_id, props: p.props }))
+  const params = baseParams({ fp_id: p.fp_id, props: p.props })
+  setBaseFireProjectileProps(params)
+  saveBaseCommand('set_base_fire_projectile_props', params, `${targetLabel()} 发射规则覆盖`)
 }
 function onCheckApply(p: { check_id: number; props: Record<string, unknown> }) {
-  setBaseCheckProps(baseParams({ check_id: p.check_id, props: p.props }))
+  const params = baseParams({ check_id: p.check_id, props: p.props })
+  setBaseCheckProps(params)
+  saveBaseCommand('set_base_check_props', params, `${targetLabel()} 检测规则覆盖`)
 }
 
 // ── 清除覆盖 ──────────────────────────────────────────────────────────────────
@@ -97,6 +133,28 @@ function doClearOverrides() {
   if (targetName.value.trim()) p.name = targetName.value.trim()
   if (clearType.value) p.type = clearType.value
   clearBaseOverrides(p)
+  removeSavedBaseOverrides(targetName.value.trim(), clearType.value)
+}
+
+const BASE_COMMANDS_BY_TYPE: Record<string, string[]> = {
+  fire_rate: ['set_base_fire_rate'],
+  bullet: ['set_base_bullet_type'],
+  fire_props: ['set_base_fire_props'],
+  fp_props: ['set_base_fire_projectile_props'],
+  check_props: ['set_base_check_props'],
+}
+
+function removeSavedBaseOverrides(name: string, type: string): void {
+  const allowedCommands = type
+    ? BASE_COMMANDS_BY_TYPE[type] ?? []
+    : Object.values(BASE_COMMANDS_BY_TYPE).flat()
+  removeSavedGameConfigCommands((entry: SavedGameConfigCommand) => {
+    const cmd = String(entry.command.cmd ?? '')
+    if (!allowedCommands.includes(cmd)) return false
+    const params = entry.command.params as Record<string, unknown> | undefined
+    if (!name) return true
+    return String(params?.name ?? '*') === name
+  })
 }
 </script>
 
