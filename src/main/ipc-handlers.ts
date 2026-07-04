@@ -8,6 +8,7 @@ import { spawn } from 'child_process'
 import { existsSync } from 'fs'
 import { installMod } from './mod-installer'
 import { checkModUpdate, downloadMod } from './mod-updater'
+import { ensureBootstrap, probeBootstrap, restoreBootstrap } from './bootstrap-patcher'
 import { autoUpdater } from 'electron-updater'
 
 /**
@@ -98,6 +99,42 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
             console.error('[IPC mod:download]', msg)
+            return { success: false, message: msg }
+        }
+    })
+
+    // ─── bootstrap:probe ──────────────────────────────────────────────────────
+    // 检查 C# 版本游戏是否已安装启动补丁，不修改文件
+    ipcMain.handle('bootstrap:probe', async (_event, gameDir: string) => {
+        try {
+            return await probeBootstrap(gameDir)
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            console.error('[IPC bootstrap:probe]', msg)
+            return { status: 'error', message: msg, canPatch: false, gameDir }
+        }
+    })
+
+    // ─── bootstrap:ensure ─────────────────────────────────────────────────────
+    // 启动前自动安装/修复 bootstrap，并确保 Mods/WsCheat.pck 已安装
+    ipcMain.handle('bootstrap:ensure', async (_event, gameDir: string) => {
+        try {
+            return await ensureBootstrap(gameDir, mainWindow)
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            console.error('[IPC bootstrap:ensure]', msg)
+            return { success: false, status: 'error', message: msg, patched: false, modInstalled: false }
+        }
+    })
+
+    // ─── bootstrap:restore ────────────────────────────────────────────────────
+    // 恢复最近一次 bootstrap 安装前的 PCK 备份
+    ipcMain.handle('bootstrap:restore', async (_event, gameDir: string) => {
+        try {
+            return await restoreBootstrap(gameDir)
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            console.error('[IPC bootstrap:restore]', msg)
             return { success: false, message: msg }
         }
     })

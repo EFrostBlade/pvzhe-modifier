@@ -6,12 +6,15 @@
 import { ref, watch, onUnmounted, computed } from 'vue'
 import { useGameState } from '../composables/useGameState'
 import { persistRef } from '../composables/usePersist'
-import { propertyTitle } from '../utils/propertyTooltips'
+import PropertyHint from './PropertyHint.vue'
 
 const {
   isConnected, gameStatus, fieldZombies, selectedFieldZombie, zombies,
   queryZombiesField, modifyZombies, zombieAction
 } = useGameState()
+
+const fieldMutationDisabled = true
+const fieldMutationDisabledText = '0.23.5 C# 暂不适配场上僵尸实时修改，仅保留查询。'
 
 // ── 中文名映射 (name → display) ──────────────────────────────────────────────
 const zombieDisplayMap = computed(() => {
@@ -152,6 +155,10 @@ function getModifyFilter() {
 
 function applyModify() {
   if (!editKey.value) return
+  if (fieldMutationDisabled) {
+    modifyError.value = fieldMutationDisabledText
+    return
+  }
   if (modifyBlockedReason.value) {
     modifyError.value = modifyBlockedReason.value
     return
@@ -166,6 +173,10 @@ function applyModify() {
 }
 
 function batchModify(props: Record<string, unknown>) {
+  if (fieldMutationDisabled) {
+    modifyError.value = fieldMutationDisabledText
+    return
+  }
   if (modifyBlockedReason.value) {
     modifyError.value = modifyBlockedReason.value
     return
@@ -180,6 +191,10 @@ const actionVal = ref(0)
 const armorName = ref('')
 
 function doAction(action: string, args?: Record<string, unknown>) {
+  if (fieldMutationDisabled) {
+    modifyError.value = fieldMutationDisabledText
+    return
+  }
   zombieAction(action, args, getActionFilter())
   setTimeout(doQuery, 300)
 }
@@ -267,6 +282,9 @@ const numericProps = [
       </label>
       <span class="text-xs text-gray-500 ml-auto">共 {{ fieldZombies.length }} 个僵尸</span>
     </div>
+    <div class="rounded-lg border border-amber-800/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-100 shrink-0">
+      场上僵尸实时修改当前标记为无效：0.23.5 C# 首轮迁移不适配批量属性写入和动作调用，本页仅用于查询观察。
+    </div>
 
     <!-- 主体区域 -->
     <div class="flex-1 min-h-0 flex gap-3">
@@ -319,7 +337,7 @@ const numericProps = [
             <div class="text-xs text-gray-400 mb-2 font-semibold">数值属性</div>
             <div class="grid grid-cols-2 gap-x-4 gap-y-1">
               <div v-for="np in numericProps" :key="np.key" class="flex items-center gap-2 text-sm">
-                <span class="text-gray-400 w-28 shrink-0" :title="propertyTitle(np.key, np.label)">{{ np.label }}</span>
+                <PropertyHint :prop-key="np.key" :label="np.label" label-class="text-gray-400 w-28 shrink-0" />
                 <span class="text-gray-300 font-mono">{{ (selected as any)[np.key] }}</span>
               </div>
             </div>
@@ -330,7 +348,7 @@ const numericProps = [
             <div class="text-xs text-gray-400 mb-2 font-semibold">文本属性</div>
             <div class="grid grid-cols-2 gap-x-4 gap-y-1">
               <div v-for="tp in textProps" :key="tp.key" class="flex items-center gap-2 text-sm min-w-0">
-                <span class="text-gray-400 w-28 shrink-0" :title="propertyTitle(tp.key, tp.label)">{{ tp.label }}</span>
+                <PropertyHint :prop-key="tp.key" :label="tp.label" label-class="text-gray-400 w-28 shrink-0" />
                 <span class="text-gray-300 font-mono truncate">{{ (selected as any)[tp.key] || '-' }}</span>
               </div>
             </div>
@@ -341,7 +359,7 @@ const numericProps = [
             <div class="text-xs text-gray-400 mb-2 font-semibold">状态属性</div>
             <div class="grid grid-cols-2 gap-x-4 gap-y-1">
               <div v-for="bp in booleanProps" :key="bp.key" class="flex items-center gap-2 text-sm">
-                <span class="text-gray-400 w-28 shrink-0" :title="propertyTitle(bp.key, bp.label)">{{ bp.label }}</span>
+                <PropertyHint :prop-key="bp.key" :label="bp.label" label-class="text-gray-400 w-28 shrink-0" />
                 <span class="font-mono" :class="(selected as any)[bp.key] ? 'text-green-400' : 'text-gray-500'">
                   {{ (selected as any)[bp.key] }}
                 </span>
@@ -361,15 +379,16 @@ const numericProps = [
               </div>
             </div>
             <div class="flex items-center gap-2">
-              <select v-model="editKey" class="px-2 py-1 bg-gray-600 rounded text-sm flex-1" :title="propertyTitle(editKey)">
-                <option v-for="p in editableProps" :key="p.key" :value="p.key" :title="propertyTitle(p.key, p.label)">{{ p.label }} ({{ p.key }})</option>
+              <PropertyHint :prop-key="editKey" label="当前属性" label-class="text-xs text-gray-400 shrink-0" side="right" />
+              <select v-model="editKey" class="px-2 py-1 bg-gray-600 rounded text-sm flex-1">
+                <option v-for="p in editableProps" :key="p.key" :value="p.key">{{ p.label }} ({{ p.key }})</option>
               </select>
               <select v-if="isBoolKey" v-model="editVal" class="px-2 py-1 bg-gray-600 rounded text-sm w-32">
                 <option value="true">true</option>
                 <option value="false">false</option>
               </select>
               <input v-else v-model="editVal" placeholder="值" class="px-2 py-1 bg-gray-600 rounded text-sm w-32" />
-              <button @click="applyModify" :disabled="!!modifyBlockedReason" class="px-3 py-1 text-sm bg-green-600 hover:bg-green-500 rounded shrink-0 disabled:opacity-40">应用</button>
+              <button @click="applyModify" :disabled="fieldMutationDisabled || !!modifyBlockedReason" class="px-3 py-1 text-sm bg-green-600 hover:bg-green-500 rounded shrink-0 disabled:opacity-40 disabled:cursor-not-allowed">应用</button>
             </div>
             <div v-if="modifyError || modifyBlockedReason" class="mt-1 text-xs text-red-400">
               {{ modifyError || modifyBlockedReason }}
@@ -391,20 +410,20 @@ const numericProps = [
             </div>
             <div class="flex flex-wrap gap-2 mb-2">
               <!-- <button @click="doAction('kill')" class="px-3 py-1 text-sm bg-red-700 hover:bg-red-600 rounded">击杀</button> -->
-              <button @click="doAction('destroy')" class="px-3 py-1 text-sm bg-red-800 hover:bg-red-700 rounded">销毁</button>
-              <button @click="doAction('armor_clear')" class="px-3 py-1 text-sm bg-gray-600 hover:bg-gray-500 rounded">清除护甲</button>
+              <button @click="doAction('destroy')" :disabled="fieldMutationDisabled" class="px-3 py-1 text-sm bg-red-800 hover:bg-red-700 rounded disabled:opacity-40 disabled:cursor-not-allowed">销毁</button>
+              <button @click="doAction('armor_clear')" :disabled="fieldMutationDisabled" class="px-3 py-1 text-sm bg-gray-600 hover:bg-gray-500 rounded disabled:opacity-40 disabled:cursor-not-allowed">清除护甲</button>
             </div>
             <div class="flex items-center gap-2 mb-2">
               <input v-model.number="actionVal" type="number" placeholder="数值" class="px-2 py-1 bg-gray-600 rounded text-sm w-24" />
-              <button @click="doAction('hurt', { value: actionVal })" class="px-3 py-1 text-sm bg-orange-700 hover:bg-orange-600 rounded">普通伤害</button>
-              <button @click="doAction('explode_hurt', { value: actionVal })" class="px-3 py-1 text-sm bg-orange-800 hover:bg-orange-700 rounded">爆炸伤害</button>
-              <button @click="doAction('smash_hurt', { value: actionVal })" class="px-3 py-1 text-sm bg-orange-900 hover:bg-orange-800 rounded">碾压伤害</button>
-              <button @click="doAction('health', { value: actionVal })" class="px-3 py-1 text-sm bg-teal-700 hover:bg-teal-600 rounded">恢复</button>
+              <button @click="doAction('hurt', { value: actionVal })" :disabled="fieldMutationDisabled" class="px-3 py-1 text-sm bg-orange-700 hover:bg-orange-600 rounded disabled:opacity-40 disabled:cursor-not-allowed">普通伤害</button>
+              <button @click="doAction('explode_hurt', { value: actionVal })" :disabled="fieldMutationDisabled" class="px-3 py-1 text-sm bg-orange-800 hover:bg-orange-700 rounded disabled:opacity-40 disabled:cursor-not-allowed">爆炸伤害</button>
+              <button @click="doAction('smash_hurt', { value: actionVal })" :disabled="fieldMutationDisabled" class="px-3 py-1 text-sm bg-orange-900 hover:bg-orange-800 rounded disabled:opacity-40 disabled:cursor-not-allowed">碾压伤害</button>
+              <button @click="doAction('health', { value: actionVal })" :disabled="fieldMutationDisabled" class="px-3 py-1 text-sm bg-teal-700 hover:bg-teal-600 rounded disabled:opacity-40 disabled:cursor-not-allowed">恢复</button>
             </div>
             <div class="flex items-center gap-2">
               <input v-model="armorName" placeholder="护甲名称" class="px-2 py-1 bg-gray-600 rounded text-sm w-40" />
-              <button @click="doAction('armor_add', { armor: armorName })" class="px-3 py-1 text-sm bg-blue-700 hover:bg-blue-600 rounded">添加护甲</button>
-              <button @click="doAction('armor_delete', { armor: armorName })" class="px-3 py-1 text-sm bg-gray-600 hover:bg-gray-500 rounded">删除护甲</button>
+              <button @click="doAction('armor_add', { armor: armorName })" :disabled="fieldMutationDisabled" class="px-3 py-1 text-sm bg-blue-700 hover:bg-blue-600 rounded disabled:opacity-40 disabled:cursor-not-allowed">添加护甲</button>
+              <button @click="doAction('armor_delete', { armor: armorName })" :disabled="fieldMutationDisabled" class="px-3 py-1 text-sm bg-gray-600 hover:bg-gray-500 rounded disabled:opacity-40 disabled:cursor-not-allowed">删除护甲</button>
             </div>
           </div>
         </template>

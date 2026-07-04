@@ -63,7 +63,19 @@ const MAX_LOG_LINES = 500
 function sanitizeLogText(text: string): string {
     return text
         .replace(/("control_url"\s*:\s*")[^"]*(")/gi, '$1***$2')
-        .replace(/\b(?!127\.0\.0\.1\b)(?:\d{1,3}\.){3}\d{1,3}\b/g, '***.***.***.***')
+        .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, value => isPublicIpv4(value) ? '***.***.***.***' : value)
+}
+
+function isPublicIpv4(value: string): boolean {
+    const parts = value.split('.').map(part => Number(part))
+    if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false
+
+    const [first, second] = parts
+    if (first === 0 || first === 10 || first === 127 || first >= 224) return false
+    if (first === 169 && second === 254) return false
+    if (first === 172 && second >= 16 && second <= 31) return false
+    if (first === 192 && second === 168) return false
+    return true
 }
 
 function appendLog(line: string): void {
@@ -109,8 +121,8 @@ function createConnection(): void {
         appendLog('连接成功 ✓')
     }
 
-    socket.onmessage = (event: MessageEvent) => {
-        const raw = String(event.data)
+    socket.onmessage = async (event: MessageEvent) => {
+        const raw = await normalizeMessageData(event.data)
         // 尝试解析 JSON 并通知所有外部订阅者
         try {
             const parsed = JSON.parse(raw) as Record<string, unknown>
@@ -143,6 +155,16 @@ function createConnection(): void {
         appendLog(`连接断开（code: ${event.code}）`)
         scheduleReconnect()
     }
+}
+
+async function normalizeMessageData(data: unknown): Promise<string> {
+    if (typeof data === 'string') return data
+    if (data instanceof Blob) return await data.text()
+    if (data instanceof ArrayBuffer) return new TextDecoder().decode(data)
+    if (ArrayBuffer.isView(data)) {
+        return new TextDecoder().decode(data as ArrayBufferView)
+    }
+    return String(data)
 }
 
 // ─── 内部：安排重连 ───────────────────────────────────────────────────────────

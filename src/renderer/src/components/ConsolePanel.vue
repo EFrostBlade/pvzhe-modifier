@@ -8,7 +8,7 @@ import { useWebSocket } from '../composables/useWebSocket'
 import { useGameState } from '../composables/useGameState'
 
 const { status, statusColor, statusText, isConnected, canSend, logs, connect, disconnect, sendMessage, sendJSON, clearLogs } = useWebSocket()
-const { getStatus, gameStatus, setTimeStop } = useGameState()
+const { getStatus } = useGameState()
 
 /** 自定义指令输入框的值 */
 const customCmd = ref('')
@@ -171,15 +171,12 @@ async function copyLogs() {
         >
           {{ qc.label }}
         </button>
-        <!-- 时停切换 -->
         <button
-          @click="setTimeStop(!gameStatus.time_stopped)"
-          :disabled="!canSend"
-          :class="['rounded-lg py-1.5 px-2 text-xs font-medium text-white transition-colors',
-                   gameStatus.time_stopped ? 'bg-indigo-500 hover:bg-indigo-400' : 'bg-indigo-700 hover:bg-indigo-600',
-                   'disabled:opacity-40 disabled:cursor-not-allowed']"
+          disabled
+          title="0.23.5 C# 当前无效，暂时搁置"
+          class="rounded-lg py-1.5 px-2 text-xs font-medium text-amber-200 transition-colors bg-gray-900 border border-amber-900/60 disabled:opacity-60 disabled:cursor-not-allowed"
         >
-          {{ gameStatus.time_stopped ? '▶ 恢复时间' : '⏸ 时停' }}
+          时停无效
         </button>
       </div>
     </div>

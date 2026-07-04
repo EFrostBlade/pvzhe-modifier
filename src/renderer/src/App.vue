@@ -9,13 +9,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import GameDirSelector from './components/GameDirSelector.vue'
 import GameLauncher from './components/GameLauncher.vue'
 import ModManager from './components/ModManager.vue'
+import QuickActionsPanel from './components/QuickActionsPanel.vue'
 import ConsolePanel from './components/ConsolePanel.vue'
+import ConsoleCommandPanel from './components/ConsoleCommandPanel.vue'
 import FieldEditor from './components/FieldEditor.vue'
 import SlotEditor from './components/SlotEditor.vue'
 import FieldPlacementEditor from './components/FieldPlacementEditor.vue'
-import PlantPanel from './components/PlantPanel.vue'
-import ZombiePanel from './components/ZombiePanel.vue'
-import ProjectilePanel from './components/ProjectilePanel.vue'
+import AttributeEditor from './components/AttributeEditor.vue'
 import FireComponentPanel from './components/FireComponentPanel.vue'
 import RelayLobby from './components/RelayLobby.vue'
 import AboutPage from './components/AboutPage.vue'
@@ -58,13 +58,12 @@ onMounted(async () => {
 // ─── Tab 定义 ─────────────────────────────────────────────────────────────────
 const TABS = [
   { id: 'console',     label: '中控台' },
+  { id: 'commands',    label: '内置指令' },
   { id: 'relay',       label: '联机大厅' },
-  { id: 'common',      label: '常用功能' },
+  { id: 'common',      label: '功能设置' },
   { id: 'placement',   label: '场地修改' },
   { id: 'slot',        label: '卡槽修改' },
-  { id: 'plant',       label: '植物修改' },
-  { id: 'zombie',      label: '僵尸修改' },
-  { id: 'projectile',    label: '射弹修改' },
+  { id: 'attribute',   label: '属性修改' },
   { id: 'firecomponent', label: '开火组件' },
   { id: 'about',       label: '关于' },
 ] as const
@@ -96,6 +95,7 @@ const activeTab = ref<TabId>('console')
         <GameDirSelector />
         <GameLauncher />
         <ModManager />
+        <QuickActionsPanel />
       </aside>
 
       <!-- 右侧主区域 -->
@@ -136,13 +136,12 @@ const activeTab = ref<TabId>('console')
         <!-- Tab 内容区 -->
         <div class="flex-1 min-h-0 flex flex-col">
           <ConsolePanel          v-show="activeTab === 'console'"    class="flex-1 min-h-0" />
+          <ConsoleCommandPanel   v-show="activeTab === 'commands'"   class="flex-1 min-h-0" />
           <RelayLobby            v-if="activeTab === 'relay'"       class="flex-1 min-h-0" />
           <FieldEditor           v-show="activeTab === 'common'"     class="flex-1 min-h-0 rounded-xl bg-gray-800" />
           <FieldPlacementEditor  v-show="activeTab === 'placement'"  class="flex-1 min-h-0 rounded-xl bg-gray-800" />
           <SlotEditor            v-show="activeTab === 'slot'"       class="flex-1 min-h-0 rounded-xl bg-gray-800" />
-          <PlantPanel            v-show="activeTab === 'plant'"      class="flex-1 min-h-0" />
-          <ZombiePanel           v-show="activeTab === 'zombie'"     class="flex-1 min-h-0" />
-          <ProjectilePanel       v-show="activeTab === 'projectile'"   class="flex-1 min-h-0" />
+          <AttributeEditor       v-show="activeTab === 'attribute'"  class="flex-1 min-h-0" />
           <FireComponentPanel  v-show="activeTab === 'firecomponent'" class="flex-1 min-h-0" />
           <AboutPage             v-show="activeTab === 'about'"      :app-version="appVersion" class="flex-1 min-h-0" />
         </div>

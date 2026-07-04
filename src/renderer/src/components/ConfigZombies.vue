@@ -6,7 +6,7 @@
 import { ref, computed, watch } from 'vue'
 import { useGameState } from '../composables/useGameState'
 import { useSavedGameConfig } from '../composables/useSavedGameConfig'
-import { propertyTitle } from '../utils/propertyTooltips'
+import PropertyHint from './PropertyHint.vue'
 
 const { isConnected, configZombies, queryConfigZombies, modifyConfigZombies } = useGameState()
 const { saveGameConfigCommand } = useSavedGameConfig()
@@ -261,7 +261,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">数值属性</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in numericProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-24 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
+                  <PropertyHint :prop-key="p.key" :label="p.label" label-class="text-xs text-gray-400 w-24 shrink-0" />
                   <input v-model="editFields[p.key]"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs text-right font-mono outline-none focus:ring-1 focus:ring-blue-500" />
                 </div>
@@ -273,7 +273,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">覆盖值（空=不修改）</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in overrideProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-28 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
+                  <PropertyHint :prop-key="p.key" :label="p.label" label-class="text-xs text-gray-400 w-28 shrink-0" />
                   <input v-model="editFields[p.key]" placeholder="null"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs text-right font-mono outline-none focus:ring-1 focus:ring-blue-500" />
                 </div>
@@ -285,7 +285,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">布尔属性</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in boolProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-28 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
+                  <PropertyHint :prop-key="p.key" :label="p.label" label-class="text-xs text-gray-400 w-28 shrink-0" />
                   <select v-model="editFields[p.key]"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs outline-none">
                     <option value="true">true</option>
@@ -300,7 +300,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">文本属性</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in textProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-28 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
+                  <PropertyHint :prop-key="p.key" :label="p.label" label-class="text-xs text-gray-400 w-28 shrink-0" />
                   <input v-model="editFields[p.key]"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs font-mono outline-none focus:ring-1 focus:ring-blue-500" />
                 </div>
@@ -312,7 +312,7 @@ function applyModify() {
               <div class="text-xs text-gray-400 font-semibold mb-2">复合属性（JSON）</div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1.5">
                 <div v-for="p in jsonProps" :key="p.key" class="flex items-center gap-2">
-                  <span class="text-xs text-gray-400 w-28 shrink-0" :title="propertyTitle(p.key, p.label)">{{ p.label }}</span>
+                  <PropertyHint :prop-key="p.key" :label="p.label" label-class="text-xs text-gray-400 w-28 shrink-0" />
                   <input v-model="editFields[p.key]" placeholder="[] / {} / 值"
                     class="flex-1 min-w-0 px-2 py-0.5 bg-gray-600 rounded text-xs font-mono outline-none focus:ring-1 focus:ring-blue-500" />
                 </div>

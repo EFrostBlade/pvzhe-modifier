@@ -16,7 +16,7 @@ const subTab = persistRef<'field' | 'config'>('plantPanel.subTab', 'field')
         :class="subTab === 'field'
           ? 'bg-gray-800 text-white border-gray-700 border-b-gray-800'
           : 'text-gray-500 hover:text-gray-300'"
-      >场地监控</button>
+      >场地监控 <span class="text-[11px] text-amber-300">修改无效</span></button>
       <button
         @click="subTab = 'config'"
         class="px-4 py-1.5 text-sm font-medium rounded-t transition-colors -mb-px border border-transparent"

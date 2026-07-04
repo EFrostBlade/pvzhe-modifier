@@ -2,22 +2,38 @@
 /**
  * 游戏启动组件
  * 功能：
- *   1. 启动前自动检查并更新 Mod（通过 useModUpdate.autoUpdateMod）
+ *   1. 启动前自动检查并修复 bootstrap / 安装 Mod
  *   2. 启动后 3s 延迟自动连接 WebSocket
  *   3. 多种渲染驱动启动方式 + 打开存档目录
  */
-import { ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useGameDir } from '../composables/useGameDir'
-import { useModUpdate } from '../composables/useModUpdate'
+import { useBootstrapPatch } from '../composables/useBootstrapPatch'
 import { useWebSocket } from '../composables/useWebSocket'
 
 const { exePath, gameDir } = useGameDir()
-const { autoUpdateMod, isDownloading, downloadPercent } = useModUpdate()
+const {
+  ensureBootstrap,
+  isEnsuring,
+  progressPercent,
+  progressMessage,
+  message: bootstrapMessage,
+  registerProgressListener
+} = useBootstrapPatch()
 const { connect } = useWebSocket()
 
 const msg = ref('')
 const msgType = ref<'success' | 'error' | 'info'>('info')
 const isLaunching = ref(false)
+let cleanupBootstrapProgress: (() => void) | null = null
+
+onMounted(() => {
+  cleanupBootstrapProgress = registerProgressListener()
+})
+
+onUnmounted(() => {
+  cleanupBootstrapProgress?.()
+})
 
 // ─── 渲染驱动选项 ─────────────────────────────────────────────────────────────
 const DRIVERS = [
@@ -42,16 +58,15 @@ async function launch(driver: string) {
   isLaunching.value = true
   msg.value = ''
 
-  // ── 第一步：自动更新 Mod ────────────────────────────────────────────────────
-  showMsg('正在检查 Mod 更新…', 'info')
-  const updateOk = await autoUpdateMod(gameDir.value)
-  if (!updateOk) {
-    // 更新失败：给用户看到错误信息（useModUpdate 已写入 message），继续询问是否仍要启动
-    // 此处直接继续启动，错误信息在 ModManager 区展示
-    showMsg('Mod 更新失败，仍将尝试启动游戏', 'error', true)
-  } else {
-    showMsg('正在启动游戏…', 'info')
+  // ── 第一步：自动安装/修复 bootstrap 与 Mod ──────────────────────────────────
+  showMsg('正在检查启动补丁和 Mod…', 'info')
+  const bootstrap = await ensureBootstrap(gameDir.value)
+  if (!bootstrap?.success) {
+    showMsg(bootstrap?.message || bootstrapMessage.value || '启动补丁安装失败', 'error')
+    isLaunching.value = false
+    return
   }
+  showMsg('正在启动游戏…', 'info')
 
   // ── 第二步：启动游戏 ────────────────────────────────────────────────────────
   const result = await window.api.launchGame(exePath.value, driver)
@@ -93,12 +108,12 @@ async function openSaveDir() {
       <!-- 直接启动（占满行宽） -->
       <button
         @click="launch('')"
-        :disabled="!exePath || isLaunching || isDownloading"
+        :disabled="!exePath || isLaunching || isEnsuring"
         class="w-full rounded-lg py-2 px-4 text-sm font-semibold text-white transition-colors
                bg-blue-600 hover:bg-blue-500 active:bg-blue-700
                disabled:opacity-40 disabled:cursor-not-allowed"
       >
-        <span v-if="isDownloading">正在更新 Mod {{ downloadPercent }}%…</span>
+        <span v-if="isEnsuring">正在准备启动补丁 {{ progressPercent }}%…</span>
         <span v-else-if="isLaunching">启动中…</span>
         <span v-else>直接启动</span>
       </button>
@@ -109,7 +124,7 @@ async function openSaveDir() {
           v-for="drv in DRIVERS.slice(1)"
           :key="drv.driver"
           @click="launch(drv.driver)"
-          :disabled="!exePath || isLaunching || isDownloading"
+          :disabled="!exePath || isLaunching || isEnsuring"
           :class="['rounded-lg py-1.5 px-3 text-xs font-medium text-white transition-colors', drv.color,
                    'disabled:opacity-40 disabled:cursor-not-allowed']"
         >
@@ -127,12 +142,15 @@ async function openSaveDir() {
       </button>
     </div>
 
-    <!-- Mod 更新进度条（下载中时显示） -->
-    <div v-if="isDownloading" class="h-1.5 rounded-full bg-gray-700 overflow-hidden">
-      <div
-        class="h-full rounded-full bg-orange-500 transition-all duration-200"
-        :style="{ width: `${downloadPercent}%` }"
-      />
+    <!-- 启动补丁进度条 -->
+    <div v-if="isEnsuring" class="space-y-1">
+      <div class="h-1.5 rounded-full bg-gray-700 overflow-hidden">
+        <div
+          class="h-full rounded-full bg-orange-500 transition-all duration-200"
+          :style="{ width: `${progressPercent}%` }"
+        />
+      </div>
+      <p v-if="progressMessage" class="text-[11px] text-gray-400 truncate">{{ progressMessage }}</p>
     </div>
 
     <!-- 反馈消息 -->

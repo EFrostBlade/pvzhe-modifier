@@ -6,6 +6,7 @@
 import { ref, computed, watch } from 'vue'
 import { useGameState, type FireComponentData } from '../composables/useGameState'
 import PlantNameSelect from './PlantNameSelect.vue'
+import PropertyHint from './PropertyHint.vue'
 
 const { isConnected, configFireComponents, queryConfigFireComponents } = useGameState()
 
@@ -123,16 +124,16 @@ function bulletLabel(fc: FireComponentData): string {
               <section>
                 <h4 class="text-xs font-medium text-gray-400 uppercase tracking-wide mb-2">通用参数</h4>
                 <div class="grid grid-cols-3 gap-x-6 gap-y-1 text-xs font-mono">
-                  <div class="flex justify-between"><span class="text-gray-500">开火音效</span><span class="truncate max-w-[8rem] text-right">{{ fc.fireAudioName || '-' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">开火事件</span><span class="truncate max-w-[8rem] text-right">{{ fc.fireEventName || '-' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">结束事件</span><span class="truncate max-w-[8rem] text-right">{{ fc.fireOverEventName || '-' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">攻击动画</span><span class="truncate max-w-[8rem] text-right">{{ fc.fireAnimeClips || '-' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">恢复动画</span><span class="truncate max-w-[8rem] text-right">{{ fc.restoreAnimeClips || '-' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">恢复时间</span><span>{{ fc.restoreTime ?? '-' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">待机拼接</span><span class="truncate max-w-[8rem] text-right">{{ fc.spliceIdleAnimeClips || '-' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">待机速率</span><span>{{ fc.spliceIdleAnimeTimeScale ?? '-' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">拼接精灵</span><span :class="fc.isSpliceSprite ? 'text-green-400' : 'text-gray-600'">{{ fc.isSpliceSprite ? '是' : '否' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">仅发信号</span><span :class="fc.onlyEmitSignal ? 'text-green-400' : 'text-gray-600'">{{ fc.onlyEmitSignal ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireAudioName" label="开火音效" label-class="text-gray-500" /><span class="truncate max-w-[8rem] text-right">{{ fc.fireAudioName || '-' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireEventName" label="开火事件" label-class="text-gray-500" /><span class="truncate max-w-[8rem] text-right">{{ fc.fireEventName || '-' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireOverEventName" label="结束事件" label-class="text-gray-500" /><span class="truncate max-w-[8rem] text-right">{{ fc.fireOverEventName || '-' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireAnimeClips" label="攻击动画" label-class="text-gray-500" /><span class="truncate max-w-[8rem] text-right">{{ fc.fireAnimeClips || '-' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="restoreAnimeClips" label="恢复动画" label-class="text-gray-500" /><span class="truncate max-w-[8rem] text-right">{{ fc.restoreAnimeClips || '-' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="restoreTime" label="恢复时间" label-class="text-gray-500" /><span>{{ fc.restoreTime ?? '-' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="spliceIdleAnimeClips" label="待机拼接" label-class="text-gray-500" /><span class="truncate max-w-[8rem] text-right">{{ fc.spliceIdleAnimeClips || '-' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="spliceIdleAnimeTimeScale" label="待机速率" label-class="text-gray-500" /><span>{{ fc.spliceIdleAnimeTimeScale ?? '-' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="isSpliceSprite" label="拼接精灵" label-class="text-gray-500" /><span :class="fc.isSpliceSprite ? 'text-green-400' : 'text-gray-600'">{{ fc.isSpliceSprite ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="onlyEmitSignal" label="仅发信号" label-class="text-gray-500" /><span :class="fc.onlyEmitSignal ? 'text-green-400' : 'text-gray-600'">{{ fc.onlyEmitSignal ? '是' : '否' }}</span></div>
                 </div>
               </section>
 
@@ -140,12 +141,12 @@ function bulletLabel(fc: FireComponentData): string {
               <section>
                 <h4 class="text-xs font-medium text-orange-400 uppercase tracking-wide mb-2">射速参数</h4>
                 <div class="grid grid-cols-3 gap-x-6 gap-y-1 text-xs font-mono">
-                  <div class="flex justify-between"><span class="text-gray-500">当前间隔</span><span>{{ fc.fireInterval.toFixed(3) }}s</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">基准间隔</span><span>{{ fc.fireIntervalBase.toFixed(3) }}s</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">随机偏移</span><span>{{ fc.fireIntervalOffset.toFixed(3) }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">连射数</span><span>{{ fc.fireNum }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">动画速率</span><span>{{ fc.fireAnimeTimeScale }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">直接发射</span><span :class="fc.fireDirect ? 'text-green-400' : 'text-gray-600'">{{ fc.fireDirect ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireInterval" label="当前间隔" label-class="text-gray-500" /><span>{{ fc.fireInterval.toFixed(3) }}s</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireIntervalBase" label="基准间隔" label-class="text-gray-500" /><span>{{ fc.fireIntervalBase.toFixed(3) }}s</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireIntervalOffset" label="随机偏移" label-class="text-gray-500" /><span>{{ fc.fireIntervalOffset.toFixed(3) }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireNum" label="连射数" label-class="text-gray-500" /><span>{{ fc.fireNum }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireAnimeTimeScale" label="动画速率" label-class="text-gray-500" /><span>{{ fc.fireAnimeTimeScale }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireDirect" label="直接发射" label-class="text-gray-500" /><span :class="fc.fireDirect ? 'text-green-400' : 'text-gray-600'">{{ fc.fireDirect ? '是' : '否' }}</span></div>
                 </div>
               </section>
 
@@ -153,18 +154,18 @@ function bulletLabel(fc: FireComponentData): string {
               <section>
                 <h4 class="text-xs font-medium text-blue-400 uppercase tracking-wide mb-2">检测参数</h4>
                 <div class="grid grid-cols-3 gap-x-6 gap-y-1 text-xs font-mono">
-                  <div class="flex justify-between"><span class="text-gray-500">射程</span><span>{{ fc.fireLength === -1 ? '全场' : fc.fireLength }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">检测距离</span><span>{{ fc.checkLength === -1 ? '全场' : fc.checkLength }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">检测帧间</span><span>{{ fc.checkIntervalMax }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">需要敌人</span><span :class="fc.checkUse ? 'text-gray-300' : 'text-yellow-400'">{{ fc.checkUse ? '是' : '无限开火' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">发射点碰撞</span><span :class="fc.useCollisionEveryPos ? 'text-green-400' : 'text-gray-600'">{{ fc.useCollisionEveryPos ? '独立' : '共用' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">确认射弹</span><span :class="fc.readyConfirmProjectile ? 'text-green-400' : 'text-gray-600'">{{ fc.readyConfirmProjectile ? '是' : '否' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">全行检测</span><span :class="fc.checkAllLine ? 'text-green-400' : 'text-gray-600'">{{ fc.checkAllLine ? '是' : '否' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">区分高低</span><span :class="fc.checkHeight ? 'text-green-400' : 'text-gray-600'">{{ fc.checkHeight ? '是' : '否' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">优先空中</span><span :class="fc.airFirst ? 'text-green-400' : 'text-gray-600'">{{ fc.airFirst ? '是' : '否' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">投石最远</span><span :class="fc.catapultFirstFar ? 'text-green-400' : 'text-gray-600'">{{ fc.catapultFirstFar ? '是' : '否' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">随机目标</span><span :class="fc.randomChoose ? 'text-green-400' : 'text-gray-600'">{{ fc.randomChoose ? '是' : '否' }}</span></div>
-                  <div class="flex justify-between"><span class="text-gray-500">锁定巨人</span><span :class="fc.canTargetGargantuar ? 'text-green-400' : 'text-gray-600'">{{ fc.canTargetGargantuar ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="fireLength" label="射程" label-class="text-gray-500" /><span>{{ fc.fireLength === -1 ? '全场' : fc.fireLength }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="checkLength" label="检测距离" label-class="text-gray-500" /><span>{{ fc.checkLength === -1 ? '全场' : fc.checkLength }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="checkIntervalMax" label="检测帧间" label-class="text-gray-500" /><span>{{ fc.checkIntervalMax }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="checkUse" label="需要敌人" label-class="text-gray-500" /><span :class="fc.checkUse ? 'text-gray-300' : 'text-yellow-400'">{{ fc.checkUse ? '是' : '无限开火' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="useCollisionEveryPos" label="发射点碰撞" label-class="text-gray-500" /><span :class="fc.useCollisionEveryPos ? 'text-green-400' : 'text-gray-600'">{{ fc.useCollisionEveryPos ? '独立' : '共用' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="readyConfirmProjectile" label="确认射弹" label-class="text-gray-500" /><span :class="fc.readyConfirmProjectile ? 'text-green-400' : 'text-gray-600'">{{ fc.readyConfirmProjectile ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="checkAllLine" label="全行检测" label-class="text-gray-500" /><span :class="fc.checkAllLine ? 'text-green-400' : 'text-gray-600'">{{ fc.checkAllLine ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="checkHeight" label="区分高低" label-class="text-gray-500" /><span :class="fc.checkHeight ? 'text-green-400' : 'text-gray-600'">{{ fc.checkHeight ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="airFirst" label="优先空中" label-class="text-gray-500" /><span :class="fc.airFirst ? 'text-green-400' : 'text-gray-600'">{{ fc.airFirst ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="catapultFirstFar" label="投石最远" label-class="text-gray-500" /><span :class="fc.catapultFirstFar ? 'text-green-400' : 'text-gray-600'">{{ fc.catapultFirstFar ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="randomChoose" label="随机目标" label-class="text-gray-500" /><span :class="fc.randomChoose ? 'text-green-400' : 'text-gray-600'">{{ fc.randomChoose ? '是' : '否' }}</span></div>
+                  <div class="flex justify-between"><PropertyHint prop-key="canTargetGargantuar" label="锁定巨人" label-class="text-gray-500" /><span :class="fc.canTargetGargantuar ? 'text-green-400' : 'text-gray-600'">{{ fc.canTargetGargantuar ? '是' : '否' }}</span></div>
                 </div>
               </section>
 
@@ -176,14 +177,14 @@ function bulletLabel(fc: FireComponentData): string {
                     <thead>
                       <tr class="text-gray-500 border-b border-gray-700">
                         <th class="text-left py-1 pr-3">ID</th>
-                        <th class="text-left py-1 pr-3">CheckID</th>
-                        <th class="text-left py-1 pr-3">发射点</th>
-                        <th class="text-left py-1 pr-3">速度</th>
-                        <th class="text-left py-1 pr-3">方向°</th>
-                        <th class="text-left py-1 pr-3">行偏移</th>
-                        <th class="text-left py-1 pr-3">跳过N次</th>
-                        <th class="text-left py-1 pr-3">事件</th>
-                        <th class="text-left py-1">翻转</th>
+                        <th class="text-left py-1 pr-3"><PropertyHint prop-key="checkProjectileId" label="CheckID" label-class="text-gray-500" side="right" /></th>
+                        <th class="text-left py-1 pr-3"><PropertyHint prop-key="firePosId" label="发射点" label-class="text-gray-500" side="right" /></th>
+                        <th class="text-left py-1 pr-3"><PropertyHint prop-key="speed" label="速度" label-class="text-gray-500" side="right" /></th>
+                        <th class="text-left py-1 pr-3"><PropertyHint prop-key="dir" label="方向°" label-class="text-gray-500" side="right" /></th>
+                        <th class="text-left py-1 pr-3"><PropertyHint prop-key="offsetLine" label="行偏移" label-class="text-gray-500" side="right" /></th>
+                        <th class="text-left py-1 pr-3"><PropertyHint prop-key="fireNumSkip" label="跳过N次" label-class="text-gray-500" side="right" /></th>
+                        <th class="text-left py-1 pr-3"><PropertyHint prop-key="fireEventNeed" label="事件" label-class="text-gray-500" side="right" /></th>
+                        <th class="text-left py-1"><PropertyHint prop-key="projectileFlip" label="翻转" label-class="text-gray-500" /></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -222,7 +223,8 @@ function bulletLabel(fc: FireComponentData): string {
                       <template v-else>继承基础子弹</template>
                     </div>
                     <div class="mt-1 text-gray-500">
-                      碰撞: {{ ch.useParentCollision ? '继承植物' : `自定义 (${ch.collisionFlags})` }}
+                      <PropertyHint prop-key="useParentCollision" label="碰撞" label-class="text-gray-500" side="right" />:
+                      {{ ch.useParentCollision ? '继承植物' : `自定义 (${ch.collisionFlags})` }}
                     </div>
                   </div>
                 </div>

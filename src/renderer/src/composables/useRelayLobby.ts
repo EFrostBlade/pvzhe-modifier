@@ -142,9 +142,21 @@ function asBool(value: unknown, fallback = false): boolean {
 
 function cleanText(value: string): string {
     return value
-        .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '***.***.***.***')
+        .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, ip => isPublicIpv4(ip) ? '***.***.***.***' : ip)
         .replace(/(host_token|client_token|token)\s*[:=]\s*[^\s,;}]+/gi, '$1=***')
         .replace(/payload\s*[:=]\s*[^\s,;}]+/gi, 'payload=***')
+}
+
+function isPublicIpv4(value: string): boolean {
+    const parts = value.split('.').map(part => Number(part))
+    if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false
+
+    const [first, second] = parts
+    if (first === 0 || first === 10 || first === 127 || first >= 224) return false
+    if (first === 169 && second === 254) return false
+    if (first === 172 && second >= 16 && second <= 31) return false
+    if (first === 192 && second === 168) return false
+    return true
 }
 
 function nowText(): string {

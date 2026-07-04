@@ -6,6 +6,7 @@
 import { ref, computed } from 'vue'
 import SectionCard from './SectionCard.vue'
 import type { FCCheckItem, FCProjectileRef } from '../composables/useGameState'
+import PropertyHint from './PropertyHint.vue'
 
 const props = withDefaults(defineProps<{
   checks?: FCCheckItem[]
@@ -91,14 +92,17 @@ function doApply() {
         <label class="flex items-center gap-1.5 text-xs cursor-pointer">
           <input type="radio" v-model="bulletMode" value="fixed"  class="accent-yellow-500" /> 固定子弹
         </label>
+        <PropertyHint prop-key="bullet" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
         <label class="flex items-center gap-1.5 text-xs cursor-pointer">
           <input type="radio" v-model="bulletMode" value="random" class="accent-yellow-500" /> 纯随机
         </label>
+        <PropertyHint prop-key="random" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
         <label class="flex items-center gap-1.5 text-xs cursor-pointer">
           <input type="radio" v-model="bulletMode" value="pool"   class="accent-yellow-500" /> 自定义池
         </label>
+        <PropertyHint prop-key="random_pool" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
         <div class="flex items-center gap-1.5 ml-auto text-xs text-gray-400">
-          目标检测规则：
+          <PropertyHint prop-key="check_id" label="目标检测规则" label-class="text-xs text-gray-400 shrink-0" />
           <select v-model.number="bulletCheckId" class="bg-gray-600 rounded px-2 py-0.5 text-xs outline-none">
             <option :value="-1">全部</option>
             <option v-for="c in (checks ?? [])" :key="c.check_id" :value="c.check_id">

@@ -5,7 +5,7 @@
  */
 import { ref, watch } from 'vue'
 import SectionCard from './SectionCard.vue'
-import { propertyTitle } from '../utils/propertyTooltips'
+import PropertyHint from './PropertyHint.vue'
 
 const props = withDefaults(defineProps<{
   fireInterval?: number
@@ -49,10 +49,11 @@ function doApply() {
 
     <div class="flex flex-col gap-3">
       <div class="flex items-center gap-3">
-        <label class="flex items-center gap-1.5 text-xs cursor-pointer" :title="propertyTitle('interval', '直接设置间隔(s)')">
+        <label class="flex items-center gap-1.5 text-xs cursor-pointer">
           <input type="radio" v-model="mode" value="interval" class="accent-orange-500" />
           直接设置间隔(s)
         </label>
+        <PropertyHint prop-key="interval" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
         <input
           v-if="mode === 'interval'"
           v-model="intervalVal" type="number" step="0.05" min="0.01"
@@ -60,10 +61,11 @@ function doApply() {
         />
       </div>
       <div class="flex items-center gap-3">
-        <label class="flex items-center gap-1.5 text-xs cursor-pointer" :title="propertyTitle('fireRateScale', '按倍率缩放')">
+        <label class="flex items-center gap-1.5 text-xs cursor-pointer">
           <input type="radio" v-model="mode" value="scale" class="accent-orange-500" />
           按倍率缩放（0.5 = 2倍速）
         </label>
+        <PropertyHint prop-key="fireRateScale" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
         <input
           v-if="mode === 'scale'"
           v-model="scaleVal" type="number" step="0.1" min="0.01"

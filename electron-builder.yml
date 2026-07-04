@@ -12,6 +12,15 @@ files:
   - out/**/*
   - "!out/renderer/assets/*.map"
 
+# GDRE is bundled so users do not need to install extraction/patch tools.
+extraResources:
+  - from: ../GDRE_tools-v2.6.0-beta.3-windows
+    to: gdre
+    filter:
+      - gdre_tools.exe
+      - gdre_tools.pck
+      - GodotMonoDecompNativeAOT.dll
+
 # Windows 平台配置
 win:
   icon: buildResources/icon.ico

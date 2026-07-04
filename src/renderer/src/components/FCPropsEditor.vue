@@ -6,7 +6,7 @@
 import { ref, watch } from 'vue'
 import SectionCard from './SectionCard.vue'
 import type { FireComponentData } from '../composables/useGameState'
-import { propertyTitle } from '../utils/propertyTooltips'
+import PropertyHint from './PropertyHint.vue'
 
 interface PropDef { key: string; label: string; type: 'float' | 'int' | 'bool' | 'string' }
 
@@ -81,7 +81,7 @@ function doApply() {
     <div class="flex flex-col gap-3">
       <div class="grid grid-cols-2 gap-x-6 gap-y-2">
         <div v-for="d in PROP_DEFS" :key="d.key" class="flex items-center gap-2 min-w-0">
-          <span class="text-xs text-gray-400 shrink-0 w-32" :title="propertyTitle(d.key, d.label)">{{ d.label }}</span>
+          <PropertyHint :prop-key="d.key" :label="d.label" label-class="text-xs text-gray-400 shrink-0 w-32" />
           <select
             v-if="d.type === 'bool'"
             v-model="values[d.key]"

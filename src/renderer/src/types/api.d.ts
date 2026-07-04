@@ -12,6 +12,46 @@ export interface ModDownloadProgress {
     total: number
 }
 
+export interface BootstrapProgress {
+    phase: string
+    percent?: number
+    message: string
+}
+
+export type BootstrapStatus =
+    | 'ready'
+    | 'needs_patch'
+    | 'repairable'
+    | 'unsupported'
+    | 'missing'
+    | 'error'
+
+export interface BootstrapProbeResult {
+    status: BootstrapStatus
+    message: string
+    canPatch: boolean
+    gameDir: string
+    pckPath?: string
+    currentHash?: string
+    targetHash?: string
+    patchedHash?: string
+    bootstrapVersion?: string
+    gameVersion?: string
+    modVersion?: string
+    backupPath?: string
+}
+
+export interface BootstrapEnsureResult {
+    success: boolean
+    status: BootstrapStatus
+    message: string
+    patched: boolean
+    modInstalled: boolean
+    pckPath?: string
+    backupPath?: string
+    currentHash?: string
+}
+
 export type UpdaterEvent =
     | { event: 'checking' }
     | { event: 'available'; version: string; releaseDate: string }
@@ -41,6 +81,11 @@ export interface ElectronAPI {
     }>
     downloadMod: (gameDir: string, downloadUrl: string) => Promise<IpcResult>
 
+    // ── C# 版本启动补丁 ───────────────────────────────────────────────────────
+    probeBootstrap: (gameDir: string) => Promise<BootstrapProbeResult>
+    ensureBootstrap: (gameDir: string) => Promise<BootstrapEnsureResult>
+    restoreBootstrap: (gameDir: string) => Promise<IpcResult>
+
     // ── 应用信息与自更新 ─────────────────────────────────────────────────────────
     getAppVersion: () => Promise<string>
     checkAppUpdate: () => Promise<void>
@@ -48,6 +93,7 @@ export interface ElectronAPI {
 
     // ── 事件监听（返回清理函数） ───────────────────────────────────────────────────
     onModDownloadProgress: (callback: (data: ModDownloadProgress) => void) => () => void
+    onBootstrapProgress: (callback: (data: BootstrapProgress) => void) => () => void
     onUpdaterEvent: (callback: (data: UpdaterEvent) => void) => () => void
 }
 

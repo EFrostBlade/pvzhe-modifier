@@ -27,10 +27,19 @@ export interface GameStatus {
     in_battle: boolean
     sun: number
     coins: number
+    crystal: number
     no_fail: boolean
     no_cost: boolean
     no_cooldown: boolean
     free_place: boolean
+    conveyor_full: boolean
+    seed_rain_fast: boolean
+    keep_disposable_plants: boolean
+    cannon_no_cooldown: boolean
+    no_craters: boolean
+    no_thunder_flash: boolean
+    plant_invincible: boolean
+    zombie_invincible: boolean
     pause_spawn: boolean
     time_stopped: boolean
     fog_vision: boolean
@@ -45,10 +54,6 @@ export interface GameStatus {
 export interface FieldEntitySummary {
     iid: number
     name: string
-}
-export interface FieldProjectileSummary {
-    iid: number
-    config_name: string
 }
 
 export interface ArmorInfo {
@@ -188,38 +193,6 @@ export interface FieldZombieEntity {
     [key: string]: unknown
 }
 
-export interface FieldProjectileEntity {
-    iid: number
-    index: number
-    config_name: string
-    globalPos: { x: number; y: number }
-    velocity: { x: number; y: number }
-    damage: number
-    speed: number
-    penetrateNum: number
-    collisionFlags: number
-    damageFlags: number
-    fireMethodFlags: number
-    projectileHeight: number
-    trackOpen: boolean
-    catapultOpen: boolean
-    checkAll: boolean
-    useFall: boolean
-    useGravity: boolean
-    checkHeight: boolean
-    fireLength: number
-    height: number
-    blocked: boolean
-    over: boolean
-    camp: number
-    hitOver: boolean
-    isShooter: boolean
-    extId: unknown
-    fireCharacter: unknown
-    target: unknown
-    [key: string]: unknown
-}
-
 export type EntityFilter = Record<string, unknown>
 
 // ─── 基础配置类型 ──────────────────────────────────────────────────
@@ -325,10 +298,19 @@ const gameStatus = reactive<GameStatus>({
     in_battle: false,
     sun: 0,
     coins: 0,
+    crystal: 0,
     no_fail: false,
     no_cost: false,
     no_cooldown: false,
     free_place: false,
+    conveyor_full: false,
+    seed_rain_fast: false,
+    keep_disposable_plants: false,
+    cannon_no_cooldown: false,
+    no_craters: false,
+    no_thunder_flash: false,
+    plant_invincible: false,
+    zombie_invincible: false,
     pause_spawn: false,
     time_stopped: false,
     fog_vision: false,
@@ -341,11 +323,9 @@ const gameStatus = reactive<GameStatus>({
 /** 场上实体摘要列表（左侧面板用） */
 const fieldPlants = ref<FieldEntitySummary[]>([])
 const fieldZombies = ref<FieldEntitySummary[]>([])
-const fieldProjectiles = ref<FieldProjectileSummary[]>([])
 /** 当前选中实体的完整数据（点击后通过 iid 单独查询） */
 const selectedFieldPlant = ref<FieldPlantEntity | null>(null)
 const selectedFieldZombie = ref<FieldZombieEntity | null>(null)
-const selectedFieldProjectile = ref<FieldProjectileEntity | null>(null)
 
 /** 基础配置数据 */
 const configPlants = ref<ConfigPlantItem[]>([])
@@ -373,6 +353,60 @@ let _sendJSON: ((obj: Record<string, unknown>) => boolean) | null = null
 /** 连接状态引用，供定时器闭包使用 */
 let _isConnected: ReturnType<typeof import('./useWebSocket').useWebSocket>['isConnected'] | null = null
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function extractArray(payload: unknown, keys: string[] = []): unknown[] {
+    if (Array.isArray(payload)) return payload
+    if (!isRecord(payload)) return []
+
+    for (const key of keys) {
+        const value = payload[key]
+        if (Array.isArray(value)) return value
+    }
+
+    for (const key of ['data', 'items', 'list', 'results', 'commands', 'plants', 'zombies', 'projectiles', 'packets']) {
+        const value = payload[key]
+        if (Array.isArray(value)) return value
+    }
+
+    if (['name', 'packetName', 'saveKey', 'configName', 'iid', 'fire_components'].some(key => key in payload)) {
+        return [payload]
+    }
+
+    return []
+}
+
+function normalizeCardList(payload: unknown, keys: string[]): CardInfo[] {
+    return extractArray(payload, keys).map(item => {
+        const source = isRecord(item) ? item : { name: String(item) }
+        const name = String(source.name ?? source.packetName ?? source.saveKey ?? '')
+        return {
+            name,
+            display: String(source.display ?? source.displayName ?? source.nameCn ?? ''),
+            cost: Number(source.cost ?? source.itemCost ?? 0),
+        }
+    }).filter(item => item.name.length > 0)
+}
+
+function normalizePacketConfigList<T extends Record<string, unknown>>(payload: unknown, keys: string[]): T[] {
+    return extractArray(payload, keys).map(item => {
+        const source = isRecord(item) ? { ...item } : { packetName: String(item) }
+        if (source.packetName === undefined) source.packetName = source.name ?? source.saveKey ?? source.configName ?? ''
+        if (source.display === undefined) source.display = source.displayName ?? source.nameCn ?? ''
+        return source as T
+    }).filter(item => String(item.packetName ?? item.name ?? '').length > 0)
+}
+
+function normalizeProjectileConfigList(payload: unknown): ConfigProjectileItem[] {
+    return extractArray(payload, ['projectiles']).map(item => {
+        const source = isRecord(item) ? { ...item } : { name: String(item) }
+        if (source.name === undefined) source.name = source.packetName ?? source.saveKey ?? ''
+        return source as ConfigProjectileItem
+    }).filter(item => String(item.name ?? '').length > 0)
+}
+
 export function useGameState() {
     const { sendJSON, onMessage, isConnected } = useWebSocket()
 
@@ -394,9 +428,11 @@ export function useGameState() {
 
             // ── connected 事件：获取植物/僵尸列表 ─────────────────────────────
             if (msg.event === 'connected') {
-                const d = msg.data as { plants?: CardInfo[]; zombies?: CardInfo[] }
-                if (d.plants) plants.value = d.plants
-                if (d.zombies) zombies.value = d.zombies
+                const d = msg.data as Record<string, unknown>
+                const incomingPlants = normalizeCardList(d, ['plants'])
+                const incomingZombies = normalizeCardList(d, ['zombies'])
+                if (incomingPlants.length > 0) plants.value = incomingPlants
+                if (incomingZombies.length > 0) zombies.value = incomingZombies
                 return
             }
 
@@ -411,18 +447,23 @@ export function useGameState() {
                     Object.assign(gameStatus, d)
                 }
 
+                if ((msg.cmd === 'set_crystal' || msg.cmd === 'add_crystal') && msg.status === 'ok' && msg.data) {
+                    const d = msg.data as { value?: number }
+                    if (typeof d.value === 'number') gameStatus.crystal = d.value
+                }
+
                 // query 响应：更新列表
                 if (msg.cmd === 'query_plants' && msg.data) {
-                    plants.value = (msg.data as { plants: CardInfo[] }).plants ?? (msg.data as CardInfo[])
+                    plants.value = normalizeCardList(msg.data, ['plants'])
                 }
                 if (msg.cmd === 'query_zombies' && msg.data) {
-                    zombies.value = (msg.data as { zombies: CardInfo[] }).zombies ?? (msg.data as CardInfo[])
+                    zombies.value = normalizeCardList(msg.data, ['zombies'])
                 }
 
                 // 场上实体查询响应
                 // 无 filter 时返回摘要列表 {iid, name}；有 filter 时返回完整数据
                 if (msg.cmd === 'query_plants_field' && msg.status === 'ok' && msg.data) {
-                    const data = msg.data as any[]
+                    const data = extractArray(msg.data, ['plants', 'entities']) as any[]
                     if (data.length === 0 || 'gridPos' in data[0]) {
                         // 完整数据（iid 查询返回）
                         if (data.length > 0) selectedFieldPlant.value = data[0] as FieldPlantEntity
@@ -435,7 +476,7 @@ export function useGameState() {
                     }
                 }
                 if (msg.cmd === 'query_zombies_field' && msg.status === 'ok' && msg.data) {
-                    const data = msg.data as any[]
+                    const data = extractArray(msg.data, ['zombies', 'entities']) as any[]
                     if (data.length === 0 || 'gridPos' in data[0]) {
                         if (data.length > 0) selectedFieldZombie.value = data[0] as FieldZombieEntity
                     } else {
@@ -445,21 +486,9 @@ export function useGameState() {
                         }
                     }
                 }
-                if (msg.cmd === 'query_projectiles' && msg.status === 'ok' && msg.data) {
-                    const data = msg.data as any[]
-                    if (data.length === 0 || 'globalPos' in data[0]) {
-                        if (data.length > 0) selectedFieldProjectile.value = data[0] as FieldProjectileEntity
-                    } else {
-                        fieldProjectiles.value = data as FieldProjectileSummary[]
-                        if (selectedFieldProjectile.value && !data.some((s: any) => s.iid === selectedFieldProjectile.value?.iid)) {
-                            selectedFieldProjectile.value = null
-                        }
-                    }
-                }
-
                 // 基础配置查询响应
                 if (msg.cmd === 'query_config_plants' && msg.status === 'ok' && msg.data) {
-                    const incoming = msg.data as ConfigPlantItem[]
+                    const incoming = normalizePacketConfigList<ConfigPlantItem>(msg.data, ['plants', 'configs', 'packets'])
                     if (_configPlantsMode === 'list') {
                         configPlants.value = incoming
                     } else {
@@ -471,7 +500,7 @@ export function useGameState() {
                     }
                 }
                 if (msg.cmd === 'query_config_zombies' && msg.status === 'ok' && msg.data) {
-                    const incoming = msg.data as ConfigZombieItem[]
+                    const incoming = normalizePacketConfigList<ConfigZombieItem>(msg.data, ['zombies', 'configs', 'packets'])
                     if (_configZombiesMode === 'list') {
                         configZombies.value = incoming
                     } else {
@@ -483,7 +512,7 @@ export function useGameState() {
                     }
                 }
                 if (msg.cmd === 'query_config_projectiles' && msg.status === 'ok' && msg.data) {
-                    const incoming = msg.data as ConfigProjectileItem[]
+                    const incoming = normalizeProjectileConfigList(msg.data)
                     if (_configProjectilesMode === 'list') {
                         configProjectiles.value = incoming
                     } else {
@@ -497,10 +526,10 @@ export function useGameState() {
 
                 // 开火组件查询响应
                 if (msg.cmd === 'query_fire_components' && msg.status === 'ok' && msg.data) {
-                    fieldFCPlants.value = msg.data as FieldFCEntity[]
+                    fieldFCPlants.value = extractArray(msg.data, ['plants', 'entities', 'fire_components']) as FieldFCEntity[]
                 }
                 if (msg.cmd === 'query_config_fire_components' && msg.status === 'ok' && msg.data) {
-                    const incoming = msg.data as ConfigFCItem[]
+                    const incoming = normalizePacketConfigList<ConfigFCItem>(msg.data, ['plants', 'configs', 'fire_components', 'packets'])
                     if (_configFCMode === 'list') {
                         configFireComponents.value = incoming
                     } else {
@@ -528,10 +557,12 @@ export function useGameState() {
         return sendJSON(obj)
     }
 
-    // ─── 阳光 / 金币 ─────────────────────────────────────────────────────────
+    // ─── 阳光 / 金币 / 水晶 ─────────────────────────────────────────────────
     function addSun(value: number) { cmd({ cmd: 'add_sun', value }) }
     function setSun(value: number) { cmd({ cmd: 'set_sun', value }) }
     function addCoin(value: number) { cmd({ cmd: 'add_coin', value }) }
+    function addCrystal(value: number) { cmd({ cmd: 'add_crystal', value }) }
+    function setCrystal(value: number) { cmd({ cmd: 'set_crystal', value }) }
 
     // ─── 解锁 ────────────────────────────────────────────────────────────────
     function unlockAllCards() { cmd({ cmd: 'unlock_all_cards' }) }
@@ -544,6 +575,15 @@ export function useGameState() {
     function setNoCost(enabled: boolean) { cmd({ cmd: 'set_no_cost', enabled }) }
     function setNoCooldown(enabled: boolean) { cmd({ cmd: 'set_no_cooldown', enabled }) }
     function setFreePlace(enabled: boolean) { cmd({ cmd: 'set_free_place', enabled }) }
+    function setConveyorFull(enabled: boolean) { cmd({ cmd: 'set_conveyor_full', enabled }) }
+    function setSeedRainFast(enabled: boolean) { cmd({ cmd: 'set_seed_rain_fast', enabled }) }
+    function setKeepDisposablePlants(enabled: boolean) { cmd({ cmd: 'set_keep_disposable_plants', enabled }) }
+    function setCannonNoCooldown(enabled: boolean) { cmd({ cmd: 'set_cannon_no_cooldown', enabled }) }
+    function clearCraters() { cmd({ cmd: 'clear_craters' }) }
+    function setNoCraters(enabled: boolean) { cmd({ cmd: 'set_no_craters', enabled }) }
+    function setNoThunderFlash(enabled: boolean) { cmd({ cmd: 'set_no_thunder_flash', enabled }) }
+    function setPlantInvincible(enabled: boolean) { cmd({ cmd: 'set_plant_invincible', enabled }) }
+    function setZombieInvincible(enabled: boolean) { cmd({ cmd: 'set_zombie_invincible', enabled }) }
     function pauseSpawn(enabled: boolean) { cmd({ cmd: 'pause_spawn', enabled }) }
     function setTimeStop(enabled: boolean) { cmd({ cmd: 'set_time_stop', enabled }) }
     function setFogVision(enabled: boolean) { cmd({ cmd: 'set_fog_vision', enabled }) }
@@ -584,12 +624,6 @@ export function useGameState() {
         if (filter && Object.keys(filter).length > 0) o.filter = filter
         cmd(o)
     }
-    function queryProjectiles(filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'query_projectiles' }
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
-
     // ─── 场上实体修改 ────────────────────────────────────────────────────────
     function modifyPlants(props: Record<string, unknown>, filter?: EntityFilter) {
         const o: Record<string, unknown> = { cmd: 'modify_plants', props }
@@ -601,12 +635,6 @@ export function useGameState() {
         if (filter && Object.keys(filter).length > 0) o.filter = filter
         cmd(o)
     }
-    function modifyProjectiles(props: Record<string, unknown>, filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'modify_projectiles', props }
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
-
     // ─── 场上实体动作 ────────────────────────────────────────────────────────
     function plantAction(action: string, args?: Record<string, unknown>, filter?: EntityFilter) {
         const o: Record<string, unknown> = { cmd: 'plant_action', action }
@@ -620,12 +648,6 @@ export function useGameState() {
         if (filter && Object.keys(filter).length > 0) o.filter = filter
         cmd(o)
     }
-    function projectileAction(action: string, filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'projectile_action', action }
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
-
     // ─── 基础配置查询/修改 ──────────────────────────────────────────────────────────────────
     function queryConfigPlants(filter?: EntityFilter, full?: boolean) {
         const o: Record<string, unknown> = { cmd: 'query_config_plants' }
@@ -730,20 +752,21 @@ export function useGameState() {
         // 场上实体（摘要列表 + 选中实体详情）
         fieldPlants,
         fieldZombies,
-        fieldProjectiles,
         selectedFieldPlant,
         selectedFieldZombie,
-        selectedFieldProjectile,
         // 基础配置
         configPlants,
         configZombies,
         configProjectiles,
-        // 阳光/金币
-        addSun, setSun, addCoin,
+        // 阳光/金币/水晶
+        addSun, setSun, addCoin, addCrystal, setCrystal,
         // 解锁
         unlockAllCards, unlockAllCostumes, unlockAllLevels, completeAllDailyChallenges,
         // 战斗
         setNoFail, setNoCost, setNoCooldown, setFreePlace, pauseSpawn, setTimeStop,
+        setConveyorFull, setSeedRainFast, setKeepDisposablePlants,
+        setCannonNoCooldown, clearCraters, setNoCraters, setNoThunderFlash,
+        setPlantInvincible, setZombieInvincible,
         setFogVision, setVaseVision, setPlantColumn, setFreeSeedbank, instantWin,
         // 放置
         placePlant, placeZombie,
@@ -752,9 +775,9 @@ export function useGameState() {
         // 查询
         getStatus, queryPlants, queryZombies,
         // 场上实体查询/修改/动作
-        queryPlantsField, queryZombiesField, queryProjectiles,
-        modifyPlants, modifyZombies, modifyProjectiles,
-        plantAction, zombieAction, projectileAction,
+        queryPlantsField, queryZombiesField,
+        modifyPlants, modifyZombies,
+        plantAction, zombieAction,
         // 基础配置查询/修改
         queryConfigPlants, queryConfigZombies, queryConfigProjectiles,
         modifyConfigPlants, modifyConfigZombies, modifyConfigProjectiles,

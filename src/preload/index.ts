@@ -15,6 +15,46 @@ export interface ModDownloadProgress {
     total: number
 }
 
+export interface BootstrapProgress {
+    phase: string
+    percent?: number
+    message: string
+}
+
+export type BootstrapStatus =
+    | 'ready'
+    | 'needs_patch'
+    | 'repairable'
+    | 'unsupported'
+    | 'missing'
+    | 'error'
+
+export interface BootstrapProbeResult {
+    status: BootstrapStatus
+    message: string
+    canPatch: boolean
+    gameDir: string
+    pckPath?: string
+    currentHash?: string
+    targetHash?: string
+    patchedHash?: string
+    bootstrapVersion?: string
+    gameVersion?: string
+    modVersion?: string
+    backupPath?: string
+}
+
+export interface BootstrapEnsureResult {
+    success: boolean
+    status: BootstrapStatus
+    message: string
+    patched: boolean
+    modInstalled: boolean
+    pckPath?: string
+    backupPath?: string
+    currentHash?: string
+}
+
 export type UpdaterEvent =
     | { event: 'checking' }
     | { event: 'available'; version: string; releaseDate: string }
@@ -88,6 +128,28 @@ const api = {
         return ipcRenderer.invoke('mod:download', gameDir, downloadUrl)
     },
 
+    // ── C# 版本启动补丁 ───────────────────────────────────────────────────────
+    /**
+     * 检查游戏 PCK 是否已安装 bootstrap 补丁
+     */
+    probeBootstrap: (gameDir: string): Promise<BootstrapProbeResult> => {
+        return ipcRenderer.invoke('bootstrap:probe', gameDir)
+    },
+
+    /**
+     * 启动前确保 bootstrap 补丁和 WsCheat.pck 已安装
+     */
+    ensureBootstrap: (gameDir: string): Promise<BootstrapEnsureResult> => {
+        return ipcRenderer.invoke('bootstrap:ensure', gameDir)
+    },
+
+    /**
+     * 恢复最近一次 bootstrap 安装前的 PCK 备份
+     */
+    restoreBootstrap: (gameDir: string): Promise<IpcResult> => {
+        return ipcRenderer.invoke('bootstrap:restore', gameDir)
+    },
+
     // ── 应用信息与自更新 ──────────────────────────────────────────────────────
     /**
      * 获取当前启动器版本号
@@ -125,6 +187,19 @@ const api = {
         // 返回清理函数
         return () => {
             ipcRenderer.removeListener('mod:downloadProgress', listener)
+        }
+    },
+
+    /**
+     * 监听 bootstrap 下载/打补丁进度
+     */
+    onBootstrapProgress: (callback: (data: BootstrapProgress) => void): (() => void) => {
+        const listener = (_event: Electron.IpcRendererEvent, data: BootstrapProgress) => {
+            callback(data)
+        }
+        ipcRenderer.on('bootstrap:progress', listener)
+        return () => {
+            ipcRenderer.removeListener('bootstrap:progress', listener)
         }
     },
 

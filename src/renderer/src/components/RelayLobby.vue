@@ -52,9 +52,13 @@ const relayStateLabels: Record<string, string> = {
 
 const roomStateLabels: Record<string, string> = {
   waiting: '等待中',
+  waiting_clients: '等待玩家',
   playing: '游戏中',
   closed: '已关闭'
 }
+
+const joinableRoomStates = new Set(['waiting', 'waiting_clients'])
+const csharpRelayDisabled = true
 
 const errorCodeLabels: Record<string, string> = {
   invalid_json: '后端消息格式异常',
@@ -131,13 +135,13 @@ function memberName(member: RelayMember, index: number): string {
 }
 
 function canJoinRoom(room: RelayRoom): boolean {
-  return canJoinRooms.value && room.compatible && room.player_count < room.max_players && room.state === 'waiting'
+  return canJoinRooms.value && room.compatible && room.player_count < room.max_players && joinableRoomStates.has(room.state)
 }
 
 function roomDisabledReason(room: RelayRoom): string {
   if (!room.compatible) return room.incompatible_reason || '版本不兼容'
   if (room.player_count >= room.max_players) return '房间已满'
-  if (room.state !== 'waiting') return '房间不可加入'
+  if (!joinableRoomStates.has(room.state)) return '房间不可加入'
   return ''
 }
 
@@ -168,6 +172,13 @@ function commandBusy(cmd: string): boolean {
           <p class="text-[11px] text-gray-500">{{ localHint }}</p>
         </div>
       </div>
+    </div>
+
+    <div
+      v-if="csharpRelayDisabled"
+      class="rounded-lg border border-amber-800/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-100"
+    >
+      0.23.5 C# 迁移首轮已禁用联机 relay。此页仅保留本机连接、状态查看和日志，连接后端、建房、加入房间暂不可用。
     </div>
 
     <div class="grid grid-cols-1 2xl:grid-cols-[360px_minmax(0,1fr)] gap-4 min-h-0">
@@ -251,13 +262,13 @@ function commandBusy(cmd: string): boolean {
             </label>
             <button
               type="submit"
-              :disabled="!canConnectBackend || commandBusy('relay_config') || commandBusy('relay_connect')"
+              :disabled="csharpRelayDisabled || !canConnectBackend || commandBusy('relay_config') || commandBusy('relay_connect')"
               class="w-full rounded-lg bg-green-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-green-600 disabled:opacity-40 disabled:cursor-not-allowed"
             >{{ commandBusy('relay_config') || commandBusy('relay_connect') ? '连接中...' : '连接联机服务' }}</button>
             <button
               type="button"
               @click="disconnectBackend"
-              :disabled="!canDisconnectBackend || commandBusy('relay_disconnect')"
+              :disabled="csharpRelayDisabled || !canDisconnectBackend || commandBusy('relay_disconnect')"
               class="w-full rounded-lg bg-gray-700 px-3 py-2 text-sm font-medium text-gray-100 transition-colors hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed"
             >断开后端</button>
           </form>
@@ -300,7 +311,7 @@ function commandBusy(cmd: string): boolean {
           </div>
           <button
             @click="createRoom"
-            :disabled="!canCreateRoom || commandBusy('relay_create_room')"
+            :disabled="csharpRelayDisabled || !canCreateRoom || commandBusy('relay_create_room')"
             class="w-full rounded-lg bg-purple-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-purple-600 disabled:opacity-40 disabled:cursor-not-allowed"
           >{{ commandBusy('relay_create_room') || relayState.state === 'creating_room' ? '创建中...' : '创建房间' }}</button>
         </section>
@@ -327,7 +338,7 @@ function commandBusy(cmd: string): boolean {
               </label>
               <button
                 @click="refreshRooms"
-                :disabled="!canRefreshRooms || roomListLoading"
+                :disabled="csharpRelayDisabled || !canRefreshRooms || roomListLoading"
                 class="rounded-lg bg-blue-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-600 disabled:opacity-40 disabled:cursor-not-allowed"
               >{{ roomListLoading ? '刷新中...' : '刷新列表' }}</button>
             </div>
@@ -368,9 +379,9 @@ function commandBusy(cmd: string): boolean {
                   <td class="px-3 py-3 text-right align-top">
                     <button
                       @click="joinRoom(room.room_id)"
-                      :disabled="!canJoinRoom(room) || commandBusy('relay_join_room')"
+                      :disabled="csharpRelayDisabled || !canJoinRoom(room) || commandBusy('relay_join_room')"
                       class="rounded-lg bg-green-700 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-green-600 disabled:opacity-40 disabled:cursor-not-allowed"
-                      :title="roomDisabledReason(room)"
+                      :title="csharpRelayDisabled ? '0.23.5 C# 当前禁用 relay' : roomDisabledReason(room)"
                     >加入</button>
                   </td>
                 </tr>
@@ -419,12 +430,12 @@ function commandBusy(cmd: string): boolean {
             <div class="flex gap-2">
               <button
                 @click="leaveRoom"
-                :disabled="!canLeaveRoom || commandBusy('relay_leave_room') || isTransitioning"
+                :disabled="csharpRelayDisabled || !canLeaveRoom || commandBusy('relay_leave_room') || isTransitioning"
                 class="rounded-lg bg-amber-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed"
               >离开房间</button>
               <button
                 @click="disconnectBackend"
-                :disabled="!canDisconnectBackend || commandBusy('relay_disconnect')"
+                :disabled="csharpRelayDisabled || !canDisconnectBackend || commandBusy('relay_disconnect')"
                 class="rounded-lg bg-red-700 px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-red-600 disabled:opacity-40 disabled:cursor-not-allowed"
               >断开后端</button>
             </div>

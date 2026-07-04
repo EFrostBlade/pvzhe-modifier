@@ -95,8 +95,8 @@ const PROPERTY_TOOLTIPS: Record<string, string> = {
     overrideWeight: 'int 卡包/生成权重覆盖值。',
     overrideWavePointCost: 'int 波次点数消耗覆盖值。',
 
-    damage: 'number 场上射弹当前伤害。',
-    speed: 'number 场上射弹速度，通常为像素/秒；FireComponent 发射规则也会使用此字段名。',
+    damage: 'number 伤害数值；FireComponent 发射规则也会使用此字段名。',
+    speed: 'number 速度，通常为像素/秒；FireComponent 发射规则也会使用此字段名。',
     penetrateNum: 'int 剩余/配置穿透次数。',
     damageFlags: 'int 位标志。射弹伤害类型集合，用 PROJECTILE_DAMAGE_FLAG 组合。',
     fireMethodFlags: 'int 位标志。射弹方法集合，如直射、投石、穿透、击退。',
@@ -137,6 +137,10 @@ const PROPERTY_TOOLTIPS: Record<string, string> = {
     backOutGround: 'boolean 击退时是否允许推出地面。',
 
     fireAudioName: 'string FireComponent 开火音效名。',
+    bullet: 'string 固定子弹名。会把目标检测规则的 projectile 改成指定射弹资源。',
+    random: 'boolean 纯随机子弹模式。每次从当前已知射弹列表中随机选择。',
+    random_pool: 'JSON array<string> 自定义随机子弹池，只会在池内随机选择。',
+    check_id: 'int 目标 fireCheckList 索引。-1 表示全部检测规则；指定编号只改对应 Check。',
     fireInterval: 'number 当前射击间隔，单位秒。数值越小射速越快。',
     interval: 'number 直接设置当前射击间隔，单位秒，必须大于 0。',
     fireRateScale: 'number 基于 fireIntervalBase 的倍率；0.5 表示间隔减半、射速翻倍。',
