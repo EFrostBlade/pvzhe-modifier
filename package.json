@@ -1,6 +1,6 @@
 {
     "name": "pvzhe-modifier",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "description": "杂交重制版修改器",
     "license": "MIT",
     "main": "out/main/index.js",
@@ -8,7 +8,11 @@
         "dev": "electron-vite dev",
         "build": "electron-vite build",
         "typecheck": "vue-tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
-        "electron:build": "npm run build && electron-builder"
+        "mobile:build": "vite build --config vite.mobile.config.ts",
+        "android:web": "npm run mobile:build",
+        "android:debug": "node scripts/build-android-debug.cjs",
+        "electron:build": "npm run build && electron-builder",
+        "publish:server-update": "node scripts/publish-server-update.cjs"
     },
     "dependencies": {
         "axios": "^1.7.2",

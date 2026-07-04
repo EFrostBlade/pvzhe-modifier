@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 import { useGameState } from '../composables/useGameState'
 import { persistRef } from '../composables/usePersist'
 
@@ -76,10 +76,29 @@ const actions: QuickAction[] = [
 ]
 
 const actionMap = new Map(actions.map(action => [action.id, action]))
+const availableActionIds = new Set(actions.filter(action => !action.disabled).map(action => action.id))
 const categories = computed(() => Array.from(new Set(actions.map(action => action.category))))
+
+function sanitizePinnedActionIds(ids: string[]) {
+  const seen = new Set<string>()
+  return ids.filter(id => {
+    if (!availableActionIds.has(id) || seen.has(id)) return false
+    seen.add(id)
+    return true
+  })
+}
+
+watchEffect(() => {
+  const sanitized = sanitizePinnedActionIds(pinnedActionIds.value)
+  if (sanitized.length !== pinnedActionIds.value.length ||
+      sanitized.some((id, index) => id !== pinnedActionIds.value[index])) {
+    pinnedActionIds.value = sanitized
+  }
+})
+
 const pinnedActions = computed(() => pinnedActionIds.value
   .map(id => actionMap.get(id))
-  .filter((action): action is QuickAction => Boolean(action)))
+  .filter((action): action is QuickAction => Boolean(action && !action.disabled)))
 
 function actionsInCategory(category: string) {
   return actions.filter(action => action.category === category)
@@ -97,6 +116,10 @@ function togglePinned(id: string) {
     return
   }
   pinnedActionIds.value = [...pinnedActionIds.value, id]
+}
+
+function removePinned(id: string) {
+  pinnedActionIds.value = pinnedActionIds.value.filter(item => item !== id)
 }
 
 function runAction(action: QuickAction) {
@@ -121,8 +144,8 @@ function runAction(action: QuickAction) {
       <button
         v-for="action in pinnedActions"
         :key="action.id"
-        @click="runAction(action)"
-        :disabled="!isConnected || action.disabled"
+        @click="editMode ? removePinned(action.id) : runAction(action)"
+        :disabled="!editMode && (!isConnected || action.disabled)"
         :title="action.note"
         class="flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-40"
         :class="[
@@ -138,7 +161,11 @@ function runAction(action: QuickAction) {
           <span v-if="action.disabled" class="ml-1 text-[11px] text-amber-300">无效</span>
         </span>
         <span
-          v-if="action.type === 'toggle' && !action.disabled"
+          v-if="editMode"
+          class="rounded bg-red-950 px-2 py-0.5 text-xs text-red-200"
+        >移除</span>
+        <span
+          v-else-if="action.type === 'toggle' && !action.disabled"
           class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200"
           :class="action.enabled() ? 'bg-emerald-500' : 'bg-gray-600'"
         >
@@ -152,7 +179,7 @@ function runAction(action: QuickAction) {
       </button>
 
       <p v-if="pinnedActions.length === 0" class="rounded-lg border border-dashed border-gray-700 px-3 py-3 text-center text-xs text-gray-500">
-        暂无固定项
+        暂无固定项；无效功能会自动从常用中移除
       </p>
     </div>
 

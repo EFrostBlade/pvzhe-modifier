@@ -2,7 +2,8 @@
 module.exports = {
   content: [
     './src/renderer/index.html',
-    './src/renderer/src/**/*.{vue,js,ts,jsx,tsx}'
+    './src/renderer/src/**/*.{vue,js,ts,jsx,tsx}',
+    './src/mobile/**/*.{html,vue,js,ts,jsx,tsx}'
   ],
   theme: {
     extend: {

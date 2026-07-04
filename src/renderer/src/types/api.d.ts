@@ -65,11 +65,26 @@ export interface IpcResult {
     message: string
 }
 
+export interface LanScanNetwork {
+    name: string
+    address: string
+    netmask: string
+    prefixLength: number
+    scanPrefix: number
+    hosts: string[]
+}
+
+export interface LanScanTargets {
+    networks: LanScanNetwork[]
+    hosts: string[]
+}
+
 export interface ElectronAPI {
     // ── 文件系统 ────────────────────────────────────────────────────────────────
     selectGameExe: () => Promise<string | null>
     launchGame: (exePath: string, driver: string) => Promise<IpcResult>
     openSaveDir: () => Promise<IpcResult>
+    getLanScanTargets: () => Promise<LanScanTargets>
 
     // ── Mod 管理 ────────────────────────────────────────────────────────────────
     installMod: (gameDir: string) => Promise<IpcResult>

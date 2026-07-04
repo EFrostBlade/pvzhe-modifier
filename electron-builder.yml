@@ -24,6 +24,9 @@ extraResources:
 # Windows 平台配置
 win:
   icon: buildResources/icon.ico
+  # Disable EXE resource editing/signing so local packaging works without
+  # Windows symlink privileges required by electron-builder's winCodeSign cache.
+  signAndEditExecutable: false
   target:
     - target: nsis
       arch:

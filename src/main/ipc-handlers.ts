@@ -6,10 +6,102 @@ import { ipcMain, dialog, app, shell, BrowserWindow } from 'electron'
 import { join } from 'path'
 import { spawn } from 'child_process'
 import { existsSync } from 'fs'
+import { networkInterfaces } from 'os'
 import { installMod } from './mod-installer'
 import { checkModUpdate, downloadMod } from './mod-updater'
 import { ensureBootstrap, probeBootstrap, restoreBootstrap } from './bootstrap-patcher'
 import { autoUpdater } from 'electron-updater'
+
+interface LanScanNetwork {
+    name: string
+    address: string
+    netmask: string
+    prefixLength: number
+    scanPrefix: number
+    hosts: string[]
+}
+
+function ipv4ToInt(address: string): number {
+    return address.split('.').reduce((acc, part) => ((acc << 8) + Number(part)) >>> 0, 0)
+}
+
+function intToIpv4(value: number): string {
+    return [
+        (value >>> 24) & 255,
+        (value >>> 16) & 255,
+        (value >>> 8) & 255,
+        value & 255
+    ].join('.')
+}
+
+function prefixToMask(prefixLength: number): number {
+    if (prefixLength <= 0) return 0
+    if (prefixLength >= 32) return 0xffffffff
+    return (0xffffffff << (32 - prefixLength)) >>> 0
+}
+
+function netmaskToPrefix(netmask: string): number {
+    const mask = ipv4ToInt(netmask)
+    let prefix = 0
+    for (let bit = 31; bit >= 0; bit--) {
+        if ((mask & (1 << bit)) === 0) break
+        prefix++
+    }
+    return prefix
+}
+
+function isPrivateIpv4(address: string): boolean {
+    const [first, second] = address.split('.').map(part => Number(part))
+    if (first === 10) return true
+    if (first === 172 && second >= 16 && second <= 31) return true
+    if (first === 192 && second === 168) return true
+    if (first === 169 && second === 254) return true
+    return false
+}
+
+function buildLanScanNetworks(): LanScanNetwork[] {
+    const interfaces = networkInterfaces()
+    const networks: LanScanNetwork[] = []
+    const seenNetworks = new Set<string>()
+
+    for (const [name, entries] of Object.entries(interfaces)) {
+        for (const entry of entries ?? []) {
+            if (entry.family !== 'IPv4' || entry.internal || !entry.address || !entry.netmask) continue
+            if (!isPrivateIpv4(entry.address)) continue
+
+            const prefixLength = entry.cidr ? Number(entry.cidr.split('/')[1]) : netmaskToPrefix(entry.netmask)
+            if (!Number.isInteger(prefixLength) || prefixLength <= 0 || prefixLength > 32) continue
+
+            // Keep scans bounded. Home networks are usually /24; larger networks scan only
+            // the /24 around the current adapter, while smaller networks use their exact CIDR.
+            const scanPrefix = Math.max(prefixLength, 24)
+            const mask = prefixToMask(scanPrefix)
+            const network = ipv4ToInt(entry.address) & mask
+            const size = 2 ** (32 - scanPrefix)
+            const firstHost = size > 2 ? network + 1 : network
+            const lastHost = size > 2 ? network + size - 2 : network + size - 1
+            const key = `${network}/${scanPrefix}`
+            if (seenNetworks.has(key)) continue
+            seenNetworks.add(key)
+
+            const hosts: string[] = []
+            for (let value = firstHost; value <= lastHost; value++) {
+                hosts.push(intToIpv4(value >>> 0))
+            }
+
+            networks.push({
+                name,
+                address: entry.address,
+                netmask: entry.netmask,
+                prefixLength,
+                scanPrefix,
+                hosts
+            })
+        }
+    }
+
+    return networks
+}
 
 /**
  * 注册所有 IPC 通道
@@ -65,6 +157,14 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
             return { success: true, message: '' }
         }
         return { success: false, message: `存档目录不存在:\n${savePath}` }
+    })
+
+    // ─── lan:getScanTargets ──────────────────────────────────────────────────
+    // 返回本机可扫描的私有 IPv4 网段，渲染进程再用 WebSocket 握手探测 19826。
+    ipcMain.handle('lan:getScanTargets', () => {
+        const networks = buildLanScanNetworks()
+        const hosts = Array.from(new Set(networks.flatMap(network => network.hosts)))
+        return { networks, hosts }
     })
 
     // ─── mod:install ──────────────────────────────────────────────────────────

@@ -37,6 +37,13 @@ docs/
 # 服务端不属于客户端仓库
 server/
 
+# Android 本地构建状态
+android-control/local.properties
+android-control/.gradle/
+android-control/**/build/
+android-control/app/src/main/assets/web/
+android-control/*.png
+
 # Python 服务端缓存与虚拟环境
 __pycache__/
 *.py[cod]

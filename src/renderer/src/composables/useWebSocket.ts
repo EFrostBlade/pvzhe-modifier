@@ -5,7 +5,8 @@
 import { ref, computed } from 'vue'
 
 /** WebSocket 服务地址（游戏内置） */
-const WS_URL = 'ws://127.0.0.1:19826'
+const DEFAULT_WS_URL = 'ws://127.0.0.1:19826'
+const WS_URL_STORAGE_KEY = 'pvzhe.wsUrl'
 /** 重连间隔（毫秒） */
 const RECONNECT_INTERVAL = 3000
 /** 最大自动重连次数 */
@@ -19,11 +20,14 @@ const ws = ref<WebSocket | null>(null)
 const status = ref<WsStatus>('idle')
 const logs = ref<string[]>([])
 const retryCount = ref(0)
+const targetUrl = ref(loadTargetUrl())
 
 /** 用户是否主动点击了断开（主动断开后不触发自动重连） */
 let manualClose = false
 /** 重连定时器 ID */
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+/** 当前连接尝试序号，用于忽略被取消的旧 socket 回调 */
+let connectionSeq = 0
 
 /** 外部消息订阅回调（用于 useGameState 等模块接收结构化消息） */
 type MessageHandler = (data: unknown) => void
@@ -87,6 +91,32 @@ function appendLog(line: string): void {
     }
 }
 
+function loadTargetUrl(): string {
+    try {
+        const stored = window.localStorage.getItem(WS_URL_STORAGE_KEY)
+        return stored ? normalizeWsUrl(stored) : DEFAULT_WS_URL
+    } catch {
+        return DEFAULT_WS_URL
+    }
+}
+
+function normalizeWsUrl(raw: string): string {
+    let value = raw.trim()
+    if (!value) return DEFAULT_WS_URL
+    if (value.startsWith('http://')) value = `ws://${value.slice('http://'.length)}`
+    else if (value.startsWith('https://')) value = `wss://${value.slice('https://'.length)}`
+    else if (!/^[a-z][a-z\d+\-.]*:\/\//i.test(value)) value = `ws://${value}`
+
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+        throw new Error('仅支持 ws:// 或 wss:// 地址')
+    }
+    if (!parsed.hostname) throw new Error('缺少主机地址')
+    if (!parsed.port) parsed.port = '19826'
+    if (!parsed.pathname) parsed.pathname = '/'
+    return parsed.toString()
+}
+
 // ─── 内部：清除重连定时器 ─────────────────────────────────────────────────────
 function clearReconnectTimer(): void {
     if (reconnectTimer !== null) {
@@ -100,12 +130,13 @@ function createConnection(): void {
     // 防止重复创建
     if (ws.value && ws.value.readyState <= WebSocket.OPEN) return
 
+    const seq = ++connectionSeq
     status.value = 'connecting'
-    appendLog(`正在连接 ${WS_URL}…`)
+    appendLog(`正在连接 ${targetUrl.value}…`)
 
     let socket: WebSocket
     try {
-        socket = new WebSocket(WS_URL)
+        socket = new WebSocket(targetUrl.value)
     } catch (err) {
         appendLog(`创建连接失败: ${err instanceof Error ? err.message : String(err)}`)
         scheduleReconnect()
@@ -115,6 +146,7 @@ function createConnection(): void {
     ws.value = socket
 
     socket.onopen = () => {
+        if (seq !== connectionSeq || ws.value !== socket) return
         status.value = 'open'
         retryCount.value = 0
         clearReconnectTimer()
@@ -122,6 +154,7 @@ function createConnection(): void {
     }
 
     socket.onmessage = async (event: MessageEvent) => {
+        if (seq !== connectionSeq || ws.value !== socket) return
         const raw = await normalizeMessageData(event.data)
         // 尝试解析 JSON 并通知所有外部订阅者
         try {
@@ -139,11 +172,13 @@ function createConnection(): void {
     }
 
     socket.onerror = () => {
+        if (seq !== connectionSeq || ws.value !== socket) return
         // onerror 后通常会紧接 onclose，逻辑在 onclose 中处理
-        appendLog('连接出错')
+        appendLog(`连接出错（目标: ${targetUrl.value}）`)
     }
 
     socket.onclose = (event: CloseEvent) => {
+        if (seq !== connectionSeq || ws.value !== socket) return
         ws.value = null
         if (manualClose) {
             // 用户主动关闭，不重连
@@ -185,6 +220,32 @@ function scheduleReconnect(): void {
 // 公开 API
 // ─────────────────────────────────────────────────────────────────────────────
 export function useWebSocket() {
+    function setTargetUrl(raw: string): boolean {
+        let normalized: string
+        try {
+            normalized = normalizeWsUrl(raw)
+        } catch (err) {
+            appendLog(`WS 地址无效: ${err instanceof Error ? err.message : String(err)}`)
+            return false
+        }
+
+        if (normalized !== targetUrl.value) {
+            targetUrl.value = normalized
+            try {
+                window.localStorage.setItem(WS_URL_STORAGE_KEY, normalized)
+            } catch { /* ignore storage failures */ }
+            appendLog(`WS 地址已设置为 ${normalized}`)
+            if (ws.value && ws.value.readyState <= WebSocket.OPEN) {
+                appendLog('WS 地址已修改，请断开后重新连接')
+            }
+        }
+        return true
+    }
+
+    function resetTargetUrl(): void {
+        setTargetUrl(DEFAULT_WS_URL)
+    }
+
     /** 主动发起连接（重置重连计数） */
     function connect(): void {
         manualClose = false
@@ -197,12 +258,27 @@ export function useWebSocket() {
     function disconnect(): void {
         manualClose = true
         clearReconnectTimer()
-        if (ws.value) {
-            status.value = 'closing'
-            ws.value.close()
-        } else {
+        retryCount.value = 0
+        connectionSeq++
+
+        const socket = ws.value
+        ws.value = null
+        if (socket) {
+            const wasConnecting = status.value === 'connecting'
+            socket.onopen = null
+            socket.onmessage = null
+            socket.onerror = null
+            socket.onclose = null
+            try {
+                if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) {
+                    socket.close()
+                }
+            } catch { /* ignore abort failures */ }
             status.value = 'idle'
+            appendLog(wasConnecting ? '已取消连接' : '已主动断开连接')
+            return
         }
+        status.value = 'idle'
     }
 
     /**
@@ -263,7 +339,11 @@ export function useWebSocket() {
         canSend,
         retryCount,
         logs,
+        targetUrl,
+        defaultTargetUrl: DEFAULT_WS_URL,
         // 方法
+        setTargetUrl,
+        resetTargetUrl,
         connect,
         disconnect,
         sendMessage,

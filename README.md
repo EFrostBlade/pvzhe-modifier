@@ -64,6 +64,19 @@ npm run build
 npm run electron:build
 ```
 
+同步自动更新文件到本地服务端目录：
+
+```powershell
+npm run publish:server-update
+```
+
+自动更新的差分下载依赖版本化安装包文件名和 `.blockmap` 文件。发布时应保持
+`release/latest.yml` 中的安装包原文件名，例如 `杂交重制版修改器 Setup 1.0.7.exe`，
+不要改成固定的 `launcher-setup.exe`；服务端也需要保留旧版本的 `.blockmap` 文件，
+否则 electron-updater 会回退到全量下载。`publish:server-update` 会读取
+`server/config.toml` 中的 `[download].public_base_url`，将服务端 `latest.yml`
+里的安装包地址改写为 Caddy 下载地址。
+
 ## 项目结构
 
 ```text

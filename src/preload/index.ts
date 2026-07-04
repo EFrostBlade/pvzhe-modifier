@@ -68,6 +68,20 @@ export interface IpcResult {
     message: string
 }
 
+export interface LanScanNetwork {
+    name: string
+    address: string
+    netmask: string
+    prefixLength: number
+    scanPrefix: number
+    hosts: string[]
+}
+
+export interface LanScanTargets {
+    networks: LanScanNetwork[]
+    hosts: string[]
+}
+
 // ─── 暴露给渲染进程的 API 对象 ─────────────────────────────────────────────────
 const api = {
 
@@ -95,6 +109,13 @@ const api = {
      */
     openSaveDir: (): Promise<IpcResult> => {
         return ipcRenderer.invoke('game:openSaveDir')
+    },
+
+    /**
+     * 获取可扫描的局域网 IPv4 主机列表，用于探测 ws://IP:19826。
+     */
+    getLanScanTargets: (): Promise<LanScanTargets> => {
+        return ipcRenderer.invoke('lan:getScanTargets')
     },
 
     // ── Mod 管理 ──────────────────────────────────────────────────────────────
