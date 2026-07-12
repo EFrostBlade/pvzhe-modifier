@@ -26,6 +26,22 @@ export const desktopBridge: PlatformBridge = {
     return { granted: false }
   },
   async openApkInstallPermissionSettings() {},
+  async checkOverlayPermission() {
+    return { granted: false, running: false }
+  },
+  async getOverlaySettings() {
+    return { size: 'normal' as const, opacity: 0.92 }
+  },
+  async updateOverlaySettings() {
+    return { success: false, message: '桌面端不使用 Android 悬浮窗' }
+  },
+  async openOverlayPermissionSettings() {},
+  async startOverlay() {
+    return { success: false, message: '桌面端不使用 Android 悬浮窗' }
+  },
+  async stopOverlay() {
+    return { success: false, message: '桌面端不使用 Android 悬浮窗' }
+  },
   async launchGame() {
     return { success: false, message: '桌面端请使用启动游戏面板' }
   },

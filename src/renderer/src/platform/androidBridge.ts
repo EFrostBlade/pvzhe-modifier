@@ -4,6 +4,8 @@ import type {
   GamePackageInfo,
   ModStatus,
   NativeResult,
+  OverlayPermissionStatus,
+  OverlaySettings,
   PlatformBridge,
   StoragePermissionStatus
 } from './bridge'
@@ -49,6 +51,12 @@ export const androidBridge: PlatformBridge = {
   openStoragePermissionSettings: () => invokeAndroid<void>('openStoragePermissionSettings'),
   checkApkInstallPermission: () => invokeAndroid<ApkInstallPermissionStatus>('checkApkInstallPermission'),
   openApkInstallPermissionSettings: () => invokeAndroid<void>('openApkInstallPermissionSettings'),
+  checkOverlayPermission: () => invokeAndroid<OverlayPermissionStatus>('checkOverlayPermission'),
+  getOverlaySettings: () => invokeAndroid<OverlaySettings>('getOverlaySettings'),
+  updateOverlaySettings: settings => invokeAndroid<NativeResult>('updateOverlaySettings', settings),
+  openOverlayPermissionSettings: () => invokeAndroid<void>('openOverlayPermissionSettings'),
+  startOverlay: () => invokeAndroid<NativeResult>('startOverlay'),
+  stopOverlay: () => invokeAndroid<NativeResult>('stopOverlay'),
   launchGame: () => invokeAndroid<NativeResult>('launchGame'),
   copyText: text => invokeAndroid<void>('copyText', { text }),
   shareText: text => invokeAndroid<void>('shareText', { text }),

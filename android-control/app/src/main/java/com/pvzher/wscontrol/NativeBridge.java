@@ -79,6 +79,25 @@ public class NativeBridge {
                     openApkInstallPermissionSettings();
                     data = JSONObject.NULL;
                     break;
+                case "checkOverlayPermission":
+                    data = checkOverlayPermission();
+                    break;
+                case "getOverlaySettings":
+                    data = getOverlaySettings();
+                    break;
+                case "updateOverlaySettings":
+                    data = updateOverlaySettings(params);
+                    break;
+                case "openOverlayPermissionSettings":
+                    openOverlayPermissionSettings();
+                    data = JSONObject.NULL;
+                    break;
+                case "startOverlay":
+                    data = startOverlay();
+                    break;
+                case "stopOverlay":
+                    data = stopOverlay();
+                    break;
                 case "launchGame":
                     data = launchGame();
                     break;
@@ -158,6 +177,56 @@ public class NativeBridge {
             intent.setData(Uri.parse("package:" + activity.getPackageName()));
             activity.startActivity(intent);
         });
+    }
+
+    private JSONObject checkOverlayPermission() throws JSONException {
+        JSONObject data = new JSONObject();
+        data.put("granted", Build.VERSION.SDK_INT < Build.VERSION_CODES.M
+                || Settings.canDrawOverlays(activity));
+        data.put("running", OverlayControlService.isRunning());
+        return data;
+    }
+
+    private JSONObject getOverlaySettings() throws JSONException {
+        JSONObject data = new JSONObject();
+        data.put("size", OverlayControlService.getSavedSize(activity));
+        data.put("opacity", OverlayControlService.getSavedOpacity(activity));
+        return data;
+    }
+
+    private JSONObject updateOverlaySettings(JSONObject params) throws JSONException {
+        String size = params == null ? "normal" : params.optString("size", "normal");
+        double opacity = params == null ? 0.92 : params.optDouble("opacity", 0.92);
+        OverlayControlService.saveSettings(activity, size, (float) opacity);
+        return result(true, "悬浮窗显示设置已保存", "");
+    }
+
+    private void openOverlayPermissionSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        activity.runOnUiThread(() -> {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
+            intent.setData(Uri.parse("package:" + activity.getPackageName()));
+            activity.startActivity(intent);
+        });
+    }
+
+    private JSONObject startOverlay() throws JSONException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(activity)) {
+            return result(false, "缺少悬浮窗权限", "");
+        }
+
+        Intent intent = new Intent(activity, OverlayControlService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            activity.startForegroundService(intent);
+        } else {
+            activity.startService(intent);
+        }
+        return result(true, "悬浮窗已启动", "");
+    }
+
+    private JSONObject stopOverlay() throws JSONException {
+        activity.stopService(new Intent(activity, OverlayControlService.class));
+        return result(true, "悬浮窗已关闭", "");
     }
 
     private JSONObject getModStatus() throws Exception {

@@ -25,6 +25,8 @@ export type {
   GamePackageInfo,
   ModStatus,
   NativeResult,
+  OverlayPermissionStatus,
+  OverlaySettings,
   PlatformBridge,
   PlatformKind,
   StoragePermissionStatus

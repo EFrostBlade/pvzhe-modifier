@@ -31,6 +31,16 @@ export interface ApkInstallPermissionStatus {
   granted: boolean
 }
 
+export interface OverlayPermissionStatus {
+  granted: boolean
+  running: boolean
+}
+
+export interface OverlaySettings {
+  size: 'compact' | 'normal' | 'large'
+  opacity: number
+}
+
 export interface GamePackageInfo {
   packageName: string
   label: string
@@ -49,6 +59,13 @@ export interface PlatformBridge {
 
   checkApkInstallPermission(): Promise<ApkInstallPermissionStatus>
   openApkInstallPermissionSettings(): Promise<void>
+
+  checkOverlayPermission(): Promise<OverlayPermissionStatus>
+  getOverlaySettings(): Promise<OverlaySettings>
+  updateOverlaySettings(settings: OverlaySettings): Promise<NativeResult>
+  openOverlayPermissionSettings(): Promise<void>
+  startOverlay(): Promise<NativeResult>
+  stopOverlay(): Promise<NativeResult>
 
   launchGame(): Promise<NativeResult>
   copyText(text: string): Promise<void>

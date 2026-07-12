@@ -31,6 +31,24 @@ export const webBridge: PlatformBridge = {
   async openApkInstallPermissionSettings() {
     window.alert('请在 Android App 中打开安装权限设置')
   },
+  async checkOverlayPermission() {
+    return { granted: false, running: false }
+  },
+  async getOverlaySettings() {
+    return { size: 'normal' as const, opacity: 0.92 }
+  },
+  async updateOverlaySettings() {
+    return { success: false, message: '浏览器预览模式不支持悬浮窗设置' }
+  },
+  async openOverlayPermissionSettings() {
+    window.alert('请在 Android App 中打开悬浮窗权限设置')
+  },
+  async startOverlay() {
+    return { success: false, message: '浏览器预览模式不支持悬浮窗' }
+  },
+  async stopOverlay() {
+    return { success: false, message: '浏览器预览模式不支持悬浮窗' }
+  },
   async launchGame() {
     return { success: false, message: '浏览器预览模式不能启动游戏' }
   },
