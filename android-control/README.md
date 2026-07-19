@@ -37,7 +37,8 @@ android-control/app/build/outputs/apk/release/app-release.apk
 ```
 
 签名密码只通过子进程环境变量传递，不写入仓库或构建日志。当前
-`com.pvzher.wscontrol` 正式签名基线版本为 `0.1.0`；旧debug签名版本需要先卸载。
+`com.pvzher.wscontrol` 当前正式版本为 `0.1.1`（versionCode 2），沿用 `0.1.0`
+的正式签名基线；旧 debug 签名版本需要先卸载。
 
 ## 第一轮真机测试
 
@@ -51,6 +52,7 @@ android-control/app/build/outputs/apk/release/app-release.apk
 ```
 
 5. 点击“启动游戏”，等待游戏加载到主界面或战斗。
+   启动目标固定为发布 APK `WsCheat-PVZHybrid-Android-0.25.0.apk` 的包名 `fbwsgame.PlantsVsZombies`；找不到时会报错，不会回退启动原版 `xvwugame.PlantsVsZombies`。
 6. 回到控制端点击“连接”，或在连接中切回游戏一次完成握手。
 7. 测试 `+500 阳光`、`无冷却`、`刷新状态`。
 

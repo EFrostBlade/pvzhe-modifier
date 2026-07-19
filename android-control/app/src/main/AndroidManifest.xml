@@ -12,8 +12,7 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <queries>
-        <package android:name="xvwugame.PlantsVsZombies" />
-        <package android:name="xvwugame.PlantsVsZombies.wscheat" />
+        <package android:name="fbwsgame.PlantsVsZombies" />
     </queries>
 
     <application

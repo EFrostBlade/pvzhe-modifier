@@ -34,9 +34,9 @@ import java.util.Locale;
 public class NativeBridge {
     private static final String MOD_DIR = "PVZHybridR/Mods";
     private static final String MOD_FILE = "WsCheat.pck";
+    private static final String MOD_GAME_PACKAGE = "fbwsgame.PlantsVsZombies";
     private static final String[] GAME_PACKAGES = new String[] {
-            "xvwugame.PlantsVsZombies.wscheat",
-            "xvwugame.PlantsVsZombies"
+            MOD_GAME_PACKAGE
     };
 
     private final Activity activity;
@@ -307,14 +307,15 @@ public class NativeBridge {
 
     private JSONObject launchGame() throws JSONException {
         PackageManager pm = activity.getPackageManager();
-        for (String packageName : GAME_PACKAGES) {
-            Intent intent = pm.getLaunchIntentForPackage(packageName);
-            if (intent == null) continue;
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity.runOnUiThread(() -> activity.startActivity(intent));
-            return result(true, "已启动游戏: " + packageName, "");
+        Intent intent = pm.getLaunchIntentForPackage(MOD_GAME_PACKAGE);
+        if (intent == null) {
+            return result(false,
+                    "未找到 WsCheat Mod 版游戏: " + MOD_GAME_PACKAGE + "。不会自动启动原版。",
+                    "");
         }
-        return result(false, "未找到可启动的游戏包，请确认游戏已安装", "");
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        activity.runOnUiThread(() -> activity.startActivity(intent));
+        return result(true, "已启动 WsCheat Mod 版游戏: " + MOD_GAME_PACKAGE, "");
     }
 
     private JSONArray listGamePackages() throws JSONException {
