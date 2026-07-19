@@ -46,6 +46,7 @@ const quickCommands = [
   { label: '免费种',     obj: { cmd: 'set_no_cost', enabled: true },    color: 'bg-green-600 hover:bg-green-500' },
   { label: '不失败',     obj: { cmd: 'set_no_fail', enabled: true },    color: 'bg-blue-600 hover:bg-blue-500' },
   { label: '直接胜利',   obj: { cmd: 'instant_win' },                    color: 'bg-red-600 hover:bg-red-500' },
+  { label: '清除弹坑',   obj: { cmd: 'clear_craters' },                  color: 'bg-amber-700 hover:bg-amber-600' },
 ]
 
 // ─── 自动滚动到底部 ───────────────────────────────────────────────────────────
@@ -375,13 +376,6 @@ async function copyLogs() {
                    'disabled:opacity-40 disabled:cursor-not-allowed']"
         >
           {{ qc.label }}
-        </button>
-        <button
-          disabled
-          title="0.23.5 C# 当前无效，暂时搁置"
-          class="rounded-lg py-1.5 px-2 text-xs font-medium text-amber-200 transition-colors bg-gray-900 border border-amber-900/60 disabled:opacity-60 disabled:cursor-not-allowed"
-        >
-          时停无效
         </button>
       </div>
     </div>

@@ -28,6 +28,8 @@ const hasUpdate = ref(false)
 const latestVersion = ref('')
 /** 下载地址 */
 const downloadUrl = ref('')
+/** 服务端声明的 PCK SHA256 */
+const downloadSha256 = ref('')
 /** 本地版本号 */
 const localVersion = ref('')
 
@@ -96,6 +98,7 @@ export function useModUpdate() {
             hasUpdate.value = result.hasUpdate
             latestVersion.value = result.latestVersion
             downloadUrl.value = result.downloadUrl
+            downloadSha256.value = result.sha256
             localVersion.value = result.localVersion
 
             if (result.hasUpdate) {
@@ -119,7 +122,7 @@ export function useModUpdate() {
         totalBytes.value = 0
         setMessage('正在下载...', 'info')
         try {
-            const result = await window.api.downloadMod(gameDir, downloadUrl.value)
+            const result = await window.api.downloadMod(gameDir, downloadUrl.value, downloadSha256.value)
             if (result.success) {
                 hasUpdate.value = false
                 setMessage(result.message, 'success')
@@ -141,12 +144,13 @@ export function useModUpdate() {
             if (!result.hasUpdate) return true  // 已是最新，直接通过
             // 有更新：下载
             downloadUrl.value = result.downloadUrl
+            downloadSha256.value = result.sha256
             isDownloading.value = true
             downloadPercent.value = 0
             downloadedBytes.value = 0
             totalBytes.value = 0
             setMessage('正在更新 Mod…', 'info')
-            const dl = await window.api.downloadMod(gameDir, result.downloadUrl)
+            const dl = await window.api.downloadMod(gameDir, result.downloadUrl, result.sha256)
             if (dl.success) {
                 hasUpdate.value = false
                 setMessage(dl.message, 'success')

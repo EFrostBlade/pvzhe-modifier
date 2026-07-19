@@ -9,7 +9,7 @@ import { existsSync } from 'fs'
 import { networkInterfaces } from 'os'
 import { installMod } from './mod-installer'
 import { checkModUpdate, downloadMod } from './mod-updater'
-import { ensureBootstrap, probeBootstrap, restoreBootstrap } from './bootstrap-patcher'
+import { ensureDllPatch, probeDllPatch, restoreDllPatch } from './dll-patcher'
 import { autoUpdater } from 'electron-updater'
 
 interface LanScanNetwork {
@@ -19,6 +19,18 @@ interface LanScanNetwork {
     prefixLength: number
     scanPrefix: number
     hosts: string[]
+}
+
+// Serialize every operation that can replace files in a selected game. This
+// prevents a manual Mod download, startup repair, and restore from touching
+// the same DLL/PCK concurrently.
+let gameFileOperationTail: Promise<void> = Promise.resolve()
+
+function withGameFileOperation<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = gameFileOperationTail
+    let release!: () => void
+    gameFileOperationTail = new Promise<void>(resolve => { release = resolve })
+    return previous.then(operation).finally(release)
 }
 
 function ipv4ToInt(address: string): number {
@@ -171,7 +183,7 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
     // 将内置的 WsCheat.pck 安装到游戏目录下的 Mods/ 文件夹
     ipcMain.handle('mod:install', async (_event, gameDir: string) => {
         try {
-            return await installMod(gameDir)
+            return await withGameFileOperation(() => installMod(gameDir))
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
             console.error('[IPC mod:install]', msg)
@@ -187,15 +199,15 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
             console.error('[IPC mod:checkUpdate]', msg)
-            return { hasUpdate: false, latestVersion: '', downloadUrl: '', error: msg }
+            return { hasUpdate: false, latestVersion: '', downloadUrl: '', sha256: '', localVersion: '', error: msg }
         }
     })
 
     // ─── mod:download ─────────────────────────────────────────────────────────
     // 下载远端 .pck 并覆盖安装，期间实时推送进度给渲染进程
-    ipcMain.handle('mod:download', async (_event, gameDir: string, downloadUrl: string) => {
+    ipcMain.handle('mod:download', async (_event, gameDir: string, downloadUrl: string, expectedSha256?: string) => {
         try {
-            return await downloadMod(gameDir, downloadUrl, mainWindow)
+            return await withGameFileOperation(() => downloadMod(gameDir, downloadUrl, mainWindow, expectedSha256))
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
             console.error('[IPC mod:download]', msg)
@@ -203,38 +215,45 @@ export function registerIpcHandlers(mainWindow: BrowserWindow): void {
         }
     })
 
-    // ─── bootstrap:probe ──────────────────────────────────────────────────────
-    // 检查 C# 版本游戏是否已安装启动补丁，不修改文件
-    ipcMain.handle('bootstrap:probe', async (_event, gameDir: string) => {
+    // ─── dllPatch:probe ───────────────────────────────────────────────────────
+    // 检查 PC C# 游戏 DLL 是否已安装 patch，不修改文件
+    ipcMain.handle('dllPatch:probe', async (_event, gameDir: string) => {
         try {
-            return await probeBootstrap(gameDir)
+            return await withGameFileOperation(() => probeDllPatch(gameDir))
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
-            console.error('[IPC bootstrap:probe]', msg)
-            return { status: 'error', message: msg, canPatch: false, gameDir }
+            console.error('[IPC dllPatch:probe]', msg)
+            return { status: 'error', message: msg, canPatch: false, canRestore: false, gameDir }
         }
     })
 
-    // ─── bootstrap:ensure ─────────────────────────────────────────────────────
-    // 启动前自动安装/修复 bootstrap，并确保 Mods/WsCheat.pck 已安装
-    ipcMain.handle('bootstrap:ensure', async (_event, gameDir: string) => {
+    // ─── dllPatch:ensure ──────────────────────────────────────────────────────
+    // 启动前自动安装/修复 DLL patch，并确保 payload 与 PCK 已安装
+    ipcMain.handle('dllPatch:ensure', async (_event, gameDir: string) => {
         try {
-            return await ensureBootstrap(gameDir, mainWindow)
+            return await withGameFileOperation(() => ensureDllPatch(gameDir, mainWindow))
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
-            console.error('[IPC bootstrap:ensure]', msg)
-            return { success: false, status: 'error', message: msg, patched: false, modInstalled: false }
+            console.error('[IPC dllPatch:ensure]', msg)
+            return {
+                success: false,
+                status: 'error',
+                message: msg,
+                patched: false,
+                payloadInstalled: false,
+                modInstalled: false
+            }
         }
     })
 
-    // ─── bootstrap:restore ────────────────────────────────────────────────────
-    // 恢复最近一次 bootstrap 安装前的 PCK 备份
-    ipcMain.handle('bootstrap:restore', async (_event, gameDir: string) => {
+    // ─── dllPatch:restore ─────────────────────────────────────────────────────
+    // 恢复最近一次 DLL patch 前的原始逻辑 DLL
+    ipcMain.handle('dllPatch:restore', async (_event, gameDir: string) => {
         try {
-            return await restoreBootstrap(gameDir)
+            return await withGameFileOperation(() => restoreDllPatch(gameDir))
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
-            console.error('[IPC bootstrap:restore]', msg)
+            console.error('[IPC dllPatch:restore]', msg)
             return { success: false, message: msg }
         }
     })

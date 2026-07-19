@@ -14,7 +14,22 @@ const {
 
 // ── 卡槽格数 ────────────────────────────────────────────────────────────────
 const newSlotCount = ref(gameStatus.slots.length || 7)
+const currentSlotCount = computed(() => gameStatus.slots.length)
+const minimumExpandedCount = computed(() => Math.min(16, currentSlotCount.value + 1))
+const canApplySlotCount = computed(() =>
+  isConnected.value &&
+  currentSlotCount.value > 0 &&
+  Number.isInteger(newSlotCount.value) &&
+  newSlotCount.value > currentSlotCount.value &&
+  newSlotCount.value <= 16
+)
+
+watch(currentSlotCount, count => {
+  if (count > 0 && newSlotCount.value <= count) newSlotCount.value = Math.min(16, count + 1)
+}, { immediate: true })
+
 function applySlotCount() {
+  if (!canApplySlotCount.value) return
   setSlotCount(newSlotCount.value)
   setTimeout(() => getStatus(), 300)
 }
@@ -114,11 +129,11 @@ function batchSetCooldown() {
 
     <!-- ── 卡槽格数 ────────────────────────────────────────────────────────── -->
     <div class="flex items-center gap-3 rounded-lg bg-gray-900 border border-gray-700 px-4 py-3">
-      <span class="text-sm text-gray-400">卡槽格数</span>
-      <input v-model.number="newSlotCount" type="number" min="1" max="16"
+      <span class="text-sm text-gray-400">扩展卡槽</span>
+      <input v-model.number="newSlotCount" type="number" :min="minimumExpandedCount" max="16"
         class="w-20 rounded bg-gray-800 border border-gray-600 px-2 py-1 text-sm text-gray-200 outline-none focus:border-blue-500" />
-      <span class="text-xs text-gray-500">（1-16）</span>
-      <button @click="applySlotCount()" :disabled="!isConnected"
+      <span class="text-xs text-gray-500">当前 {{ currentSlotCount }} 格，仅支持扩槽，最大 16</span>
+      <button @click="applySlotCount()" :disabled="!canApplySlotCount"
         class="ml-auto rounded-lg px-4 py-1.5 text-xs font-medium bg-blue-700 hover:bg-blue-600 text-white
                disabled:opacity-40 disabled:cursor-not-allowed">应用</button>
     </div>

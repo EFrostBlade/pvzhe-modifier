@@ -8,7 +8,7 @@ import {
   type StoragePermissionStatus
 } from '@/platform'
 import { useWebSocket } from '@/composables/useWebSocket'
-import { useGameState, type CardInfo, type GameStatus, type SlotInfo } from '@/composables/useGameState'
+import { rememberVasePreviewOverlayPreference, useGameState, type CardInfo, type GameStatus, type SlotInfo } from '@/composables/useGameState'
 import {
   buildQuickActionCommand,
   defaultQuickActionIds,
@@ -33,7 +33,7 @@ type ToggleAction = {
   label: string
   statusKey: BooleanStatusKey
   command: (enabled: boolean) => Record<string, unknown>
-  disabled?: boolean
+  experimental?: boolean
   note?: string
 }
 
@@ -147,8 +147,6 @@ const overlaySizeOptions: Array<{ id: OverlaySettings['size']; label: string }> 
 const quickActions = computed(() => resolveQuickActions(quickActionIds.value))
 const quickActionCategories = ['资源', '战斗', '特殊'] as const
 
-const disabledFieldEditNote = '0.23.5 C# 暂不适配场上对象实时批量修改'
-const disabledParkedNote = '当前实测无效，暂时搁置'
 const battleToggles: ToggleAction[] = [
   { id: 'no_fail', label: '不会失败', statusKey: 'no_fail', command: enabled => ({ cmd: 'set_no_fail', enabled }) },
   { id: 'no_cost', label: '免费种植', statusKey: 'no_cost', command: enabled => ({ cmd: 'set_no_cost', enabled }) },
@@ -159,15 +157,10 @@ const battleToggles: ToggleAction[] = [
   { id: 'cannon_no_cooldown', label: '炮类无冷却', statusKey: 'cannon_no_cooldown', command: enabled => ({ cmd: 'set_cannon_no_cooldown', enabled }) },
   { id: 'pause_spawn', label: '暂停刷怪', statusKey: 'pause_spawn', command: enabled => ({ cmd: 'pause_spawn', enabled }) },
   { id: 'fog_vision', label: '浓雾透视', statusKey: 'fog_vision', command: enabled => ({ cmd: 'set_fog_vision', enabled }) },
+  { id: 'vase_preview_overlay', label: '固定内容花瓶预览', statusKey: 'vase_preview_overlay', command: enabled => ({ cmd: 'set_vase_preview_overlay', enabled }), experimental: true, note: 'Experimental：仅固定内容花瓶' },
   { id: 'plant_column', label: '竖排种植', statusKey: 'plant_column', command: enabled => ({ cmd: 'set_plant_column', enabled }) },
   { id: 'free_seedbank', label: '自由选卡', statusKey: 'free_seedbank', command: enabled => ({ cmd: 'set_free_seedbank', enabled }) },
   { id: 'no_thunder_flash', label: '屏蔽雷电', statusKey: 'no_thunder_flash', command: enabled => ({ cmd: 'set_no_thunder_flash', enabled }) },
-  { id: 'keep_disposable_plants', label: '一次性植物保留', statusKey: 'keep_disposable_plants', command: enabled => ({ cmd: 'set_keep_disposable_plants', enabled }) },
-  { id: 'plant_invincible', label: '植物无敌', statusKey: 'plant_invincible', command: enabled => ({ cmd: 'set_plant_invincible', enabled }), disabled: true, note: disabledFieldEditNote },
-  { id: 'zombie_invincible', label: '僵尸无敌', statusKey: 'zombie_invincible', command: enabled => ({ cmd: 'set_zombie_invincible', enabled }), disabled: true, note: disabledFieldEditNote },
-  { id: 'time_stopped', label: '时停', statusKey: 'time_stopped', command: enabled => ({ cmd: 'set_time_stop', enabled }), disabled: true, note: disabledParkedNote },
-  { id: 'no_craters', label: '无弹坑', statusKey: 'no_craters', command: enabled => ({ cmd: 'set_no_craters', enabled }), disabled: true, note: disabledParkedNote },
-  { id: 'vase_vision', label: '罐子透视', statusKey: 'vase_vision', command: enabled => ({ cmd: 'set_vase_vision', enabled }), disabled: true, note: '实机会显示空白卡片并导致卡顿' }
 ]
 
 const cardOptions = computed<CardInfo[]>(() => [...plants.value, ...zombies.value])
@@ -476,7 +469,9 @@ function setRuntimeInactive(message: string) {
 
 function runQuick(action: MobileQuickActionDefinition) {
   if (pending[action.id]) return
-  runCommand(action.id, buildQuickActionCommand(action, gameStatus))
+  const payload = buildQuickActionCommand(action, gameStatus)
+  if (payload.cmd === 'set_vase_preview_overlay') rememberVasePreviewOverlayPreference(Boolean(payload.enabled))
+  runCommand(action.id, payload)
 }
 
 function toggleQuickAction(id: string) {
@@ -510,8 +505,10 @@ function actionsInQuickCategory(category: string) {
 }
 
 function runToggle(action: ToggleAction) {
-  if (action.disabled || pending[action.id]) return
-  runCommand(action.id, action.command(!Boolean(gameStatus[action.statusKey])))
+  if (pending[action.id]) return
+  const enabled = !Boolean(gameStatus[action.statusKey])
+  if (action.id === 'vase_preview_overlay') rememberVasePreviewOverlayPreference(enabled)
+  runCommand(action.id, action.command(enabled))
 }
 
 function runCommand(id: string, payload: Record<string, unknown>) {
@@ -618,9 +615,14 @@ function applySlotCooldown() {
 }
 
 function applySlotCount() {
+  const count = clamp(toInt(slotForm.count, 7), 1, 16)
+  if (gameStatus.slots.length === 0 || count <= gameStatus.slots.length) {
+    setNativeMessage('仅支持扩展现有卡槽，目标数量必须大于当前数量', 'error')
+    return
+  }
   runCommand('set_slot_count', {
     cmd: 'set_slot_count',
-    count: clamp(toInt(slotForm.count, 7), 1, 16)
+    count
   })
 }
 
@@ -751,8 +753,9 @@ function actionClass(tone: QuickActionTone) {
   return 'border-blue-700 bg-blue-950 text-blue-100'
 }
 
-function buttonFeedback(id: string) {
-  return pending[id] ? '已排队' : feedback[id] || '点按发送'
+function buttonFeedback(id: string, experimental = false) {
+  const state = pending[id] ? '已排队' : feedback[id] || '点按发送'
+  return experimental ? `Experimental · ${state}` : state
 }
 
 function vibrate(ms: number) {
@@ -925,7 +928,7 @@ function vibrate(ms: number) {
             :class="actionClass(action.tone)"
           >
             <span>{{ action.label }}</span>
-            <span class="mt-1 block text-xs opacity-70">{{ buttonFeedback(action.id) }}</span>
+            <span class="mt-1 block text-xs opacity-70">{{ buttonFeedback(action.id, action.experimental) }}</span>
           </button>
         </div>
       </section>
@@ -962,22 +965,21 @@ function vibrate(ms: number) {
             v-for="action in battleToggles"
             :key="action.id"
             @click="runToggle(action)"
-            :disabled="pending[action.id] || action.disabled"
+            :disabled="pending[action.id]"
             class="min-h-16 rounded-lg border px-3 py-2 text-left text-sm disabled:opacity-45"
-            :class="action.disabled
-              ? 'border-gray-800 bg-gray-950 text-gray-500'
-              : Boolean(gameStatus[action.statusKey])
+            :class="Boolean(gameStatus[action.statusKey])
               ? 'border-emerald-600 bg-emerald-950 text-emerald-100'
               : 'border-gray-700 bg-gray-950 text-gray-200'"
           >
             <span class="font-medium">{{ action.label }}</span>
             <span class="mt-1 block text-xs opacity-70">
-              {{ action.note || (pending[action.id] ? '已排队' : Boolean(gameStatus[action.statusKey]) ? 'ON' : 'OFF') }}
+              {{ action.experimental ? 'Experimental · ' : '' }}{{ action.note || (pending[action.id] ? '已排队' : Boolean(gameStatus[action.statusKey]) ? 'ON' : 'OFF') }}
             </span>
           </button>
         </div>
         <div class="mt-3 grid grid-cols-2 gap-2">
           <button class="mobile-button red" @click="runCommand('instant_win', { cmd: 'instant_win' })">直接胜利</button>
+          <button class="mobile-button warn" @click="runCommand('clear_craters', { cmd: 'clear_craters' })">清除弹坑</button>
           <button class="mobile-button gray" @click="runCommand('get_status_battle', { cmd: 'get_status' })">刷新状态</button>
         </div>
       </section>
@@ -1011,7 +1013,7 @@ function vibrate(ms: number) {
         <div v-else class="rounded bg-gray-950 p-3 text-sm text-gray-500">战斗中刷新后显示卡槽</div>
         <div class="grid grid-cols-2 gap-2">
           <input v-model="slotForm.slot" inputmode="numeric" class="mobile-input" placeholder="槽位" />
-          <input v-model="slotForm.count" inputmode="numeric" class="mobile-input" placeholder="卡槽数 1-16" />
+          <input v-model="slotForm.count" inputmode="numeric" class="mobile-input" :placeholder="`扩槽 > ${gameStatus.slots.length || 0}，最大 16`" />
           <input v-model="slotForm.name" class="mobile-input col-span-2" list="card-list" placeholder="卡牌名" />
           <input v-model="slotForm.cost" inputmode="numeric" class="mobile-input" placeholder="费用" />
           <input v-model="slotForm.cooldown" inputmode="decimal" class="mobile-input" placeholder="冷却秒" />
@@ -1023,7 +1025,7 @@ function vibrate(ms: number) {
           <button class="mobile-button blue" @click="applySlotReplace">替换卡槽</button>
           <button class="mobile-button blue" @click="applySlotCost">改费用</button>
           <button class="mobile-button blue" @click="applySlotCooldown">改冷却</button>
-          <button class="mobile-button warn" @click="applySlotCount">改格数</button>
+          <button class="mobile-button warn" :disabled="gameStatus.slots.length === 0" @click="applySlotCount">扩展格数</button>
         </div>
       </section>
 
@@ -1061,7 +1063,7 @@ function vibrate(ms: number) {
           <button class="mobile-button blue" @click="runCommand('unlock_cards', { cmd: 'unlock_all_cards' })">解锁卡片</button>
           <button class="mobile-button blue" @click="runCommand('unlock_costumes', { cmd: 'unlock_all_costumes' })">解锁装扮</button>
           <button class="mobile-button blue" @click="runCommand('unlock_levels', { cmd: 'unlock_all_levels' })">解锁关卡</button>
-          <button class="mobile-button warn" @click="runCommand('daily_done', { cmd: 'complete_all_daily_challenges' })">每日挑战</button>
+          <button class="mobile-button warn" @click="runCommand('daily_done', { cmd: 'complete_all_daily_challenges' })">完成已加载每日挑战</button>
         </div>
       </section>
 

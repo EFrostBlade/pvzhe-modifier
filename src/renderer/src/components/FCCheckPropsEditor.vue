@@ -2,7 +2,7 @@
 /**
  * 检测规则(checks)属性编辑器 (共享组件)
  * 用于 FieldFireComponent 和 BaseFireOverride
- * 对应 API: set_check_props / set_base_check_props
+ * 0.25 前端仅在基础 Definition 覆盖中使用 set_base_check_props。
  */
 import { ref, watch } from 'vue'
 import SectionCard from './SectionCard.vue'

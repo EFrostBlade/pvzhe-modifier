@@ -20,6 +20,25 @@ android-control/app/build/outputs/apk/debug/app-debug.apk
 
 如果没有设置 `ANDROID_HOME`，脚本会尝试使用 `%LOCALAPPDATA%/Android/Sdk`。
 
+正式签名构建：
+
+```powershell
+$env:PVZHE_ANDROID_KEYSTORE = "<release-keystore>"
+$env:PVZHE_ANDROID_KEY_ALIAS = "<alias>"
+$env:PVZHE_ANDROID_STORE_PASSWORD = "<store-password>"
+$env:PVZHE_ANDROID_KEY_PASSWORD = "<key-password>"
+npm run android:release
+```
+
+release流程执行 `assembleRelease`、zipalign、apksigner和v2/v3签名验证，产物为：
+
+```text
+android-control/app/build/outputs/apk/release/app-release.apk
+```
+
+签名密码只通过子进程环境变量传递，不写入仓库或构建日志。当前
+`com.pvzher.wscontrol` 正式签名基线版本为 `0.1.0`；旧debug签名版本需要先卸载。
+
 ## 第一轮真机测试
 
 1. 安装 `app-debug.apk`。
@@ -51,7 +70,7 @@ android-control/app/build/outputs/apk/debug/app-debug.apk
 
 ## 当前边界
 
-- 使用服务端 `/api/check-update`，优先读取 `bootstrap.files.ws_cheat_pck.url/sha256/version`。
+- 使用服务端 `/api/check-update` 的 `mod.download_url`、`mod.sha256` 和 `mod.version` 安装 PCK。
 - 需要 `MANAGE_EXTERNAL_STORAGE`，暂未实现 SAF 目录选择降权方案。
 - 未实现 APK 自更新。
 - 悬浮窗已实现第一轮原型；全功能卡槽、放置和属性编辑仍保留在主 WebView。

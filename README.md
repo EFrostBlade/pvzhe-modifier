@@ -8,12 +8,17 @@
 
 - 游戏路径选择、启动与 Mod 安装/更新管理
 - WebSocket 中控台：连接本机游戏、查看日志、发送 JSON 指令
-- 常用战斗修改：阳光、金币、无冷却、免费种植、时停、透视、解锁等
+- 常用战斗修改：阳光、金币、无冷却、免费种植、清除弹坑、透视、解锁等
 - 场地编辑：放置植物/僵尸、卡槽内容和费用/冷却修改
-- 场上实体修改：植物、僵尸的运行时属性查询、筛选、批量修改与动作执行
+- 场上实体监控：植物、僵尸的运行时只读查询与筛选
 - 基础配置修改：植物、僵尸、射弹的配置字段编辑，影响后续生成的同类对象
-- FireComponent 编辑：射速、子弹类型、检测规则、发射规则和基础覆盖管理
-- 联机大厅前端：对接本机 WsCheat relay API 和外部 relay 控制面
+- FireComponent 编辑：0.25 当前实例的白名单射速/弹种代理，以及未来实例的 Definition 基础覆盖
+- Experimental 固定内容花瓶预览；只显示游戏运行时已经确定内容的花瓶
+
+PC C# 版本启动时，编辑器会按服务端 manifest 校验并 patch 匹配的
+`data_PlantsVsZombies_windows_x86_64/PlantsVsZombies.dll`，同时安装
+`Mods/WsCheat.Patches.dll` 和 `Mods/WsCheat.pck`。未知 DLL 版本会拒绝修改，
+游戏主 PCK 不会被重写；Android 控制端继续只使用 PCK。
 
 ## 技术栈
 
@@ -64,6 +69,9 @@ npm run build
 npm run electron:build
 ```
 
+当前正式 PC 版本为 `1.0.9`。安装包内置自包含 DLL patcher，正式 0.25
+游戏 DLL 只在输入 SHA256 匹配服务端 manifest 时才会生成补丁并原子替换。
+
 同步自动更新文件到本地服务端目录：
 
 ```powershell
@@ -76,6 +84,9 @@ npm run publish:server-update
 否则 electron-updater 会回退到全量下载。`publish:server-update` 会读取
 `server/config.toml` 中的 `[download].public_base_url`，将服务端 `latest.yml`
 里的安装包地址改写为 Caddy 下载地址。
+
+`WsCheat.pck` 和 DLL payload 的本地发布目标由各自在 `config.toml` 中的
+下载 URL 推导，因此正式 0.25 产物会进入 `server/public/mod/0.25.0/`。
 
 ## 项目结构
 
@@ -96,7 +107,7 @@ src/renderer/src/composables/   WebSocket、游戏状态和功能状态封装
 ws://127.0.0.1:19826
 ```
 
-请先启动游戏并确认 Mod 已加载，再在客户端中连接。联机大厅使用构建时内置的 relay 后端控制面地址，普通用户侧不需要在界面中配置该地址。
+请先启动游戏并确认 Mod 已加载，再在客户端中连接。当前 C# 适配不提供 relay 联机入口。
 
 自动更新、Mod 更新和 relay 后端地址默认使用公开占位配置。自行部署服务时，可参考 `.env.example` 创建本地 `.env.local`，通过 `PVZHE_UPDATE_SERVER` 和 `PVZHE_RELAY_CONTROL_URL` 在开发或打包时内置自己的服务地址。
 

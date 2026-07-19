@@ -1,22 +1,16 @@
 <script setup lang="ts">
 /**
- * 场上植物 FireComponent 编辑器
- * 使用共享子组件: FCRateEditor / FCBulletEditor / FCPropsEditor /
- *                 FCFireProjectileEditor / FCCheckPropsEditor
+ * 0.25 当前实例只开放源码验证的 fireInterval/projectileName 属性代理。
  */
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { useGameState, type FieldFCEntity, type FireComponentData } from '../composables/useGameState'
 import { persistRef } from '../composables/usePersist'
 import FCRateEditor           from './FCRateEditor.vue'
 import FCBulletEditor         from './FCBulletEditor.vue'
-import FCPropsEditor          from './FCPropsEditor.vue'
-import FCFireProjectileEditor from './FCFireProjectileEditor.vue'
-import FCCheckPropsEditor     from './FCCheckPropsEditor.vue'
 
 const {
   isConnected, gameStatus, fieldFCPlants, configProjectiles,
-  queryFireComponents, setFireRate,
-  setBulletType, setFireProps, setFireProjectileProps, setCheckProps,
+  queryFireComponents, setFireRate, setBulletType,
 } = useGameState()
 
 // ── 筛选 ──────────────────────────────────────────────────────────────────────
@@ -53,6 +47,9 @@ const selectedPlant = computed<FieldFCEntity | null>(() =>
 const selectedFC = computed<FireComponentData | null>(() =>
   selectedPlant.value?.fire_components?.find(fc => fc.fire_component_id === selectedFCId.value) ?? null
 )
+const canEditRate = computed(() => Boolean(selectedPlant.value?.facades?.fire_interval))
+const canEditProjectile = computed(() => Boolean(selectedPlant.value?.facades?.projectile_name))
+const canUseRandomProjectile = computed(() => selectedPlant.value?.facades?.projectile_kind === 'direct_single')
 
 watch(selectedIdx, () => { selectedFCId.value = 0 })
 
@@ -84,15 +81,6 @@ function onRateReset() { setFireRate({ reset: true, fire_component_id: selectedF
 function onBulletApply(p: { bullet?: string; random?: boolean; random_pool?: string[]; check_id: number }) {
   setBulletType({ ...p, fire_component_id: selectedFCId.value }, entityFilter())
 }
-function onPropsApply(props: Record<string, unknown>) {
-  setFireProps({ props, fire_component_id: selectedFCId.value }, entityFilter())
-}
-function onFPApply(p: { fp_id: number; props: Record<string, unknown> }) {
-  setFireProjectileProps({ fp_id: p.fp_id, props: p.props, fire_component_id: selectedFCId.value }, entityFilter())
-}
-function onCheckApply(p: { check_id: number; props: Record<string, unknown> }) {
-  setCheckProps({ check_id: p.check_id, props: p.props, fire_component_id: selectedFCId.value }, entityFilter())
-}
 </script>
 
 <template>
@@ -107,6 +95,10 @@ function onCheckApply(p: { check_id: number; props: Record<string, unknown> }) {
         <input type="checkbox" v-model="autoRefresh" class="accent-orange-500" /> 自动刷新
       </label>
       <span class="text-xs text-gray-500 ml-auto">{{ fieldFCPlants.length }} 株植物</span>
+    </div>
+
+    <div class="shrink-0 rounded-lg border border-blue-900/60 bg-blue-950/30 px-3 py-2 text-xs text-blue-100">
+      0.25 当前实例只支持源码白名单中的射速和弹种属性代理；通用 FC、发射规则和检测规则请使用基础 Definition 覆盖，新实例生效。
     </div>
 
     <!-- 主体 -->
@@ -173,31 +165,20 @@ function onCheckApply(p: { check_id: number; props: Record<string, unknown> }) {
           <FCRateEditor
             :fire-interval="selectedFC.fireInterval"
             :fire-interval-base="selectedFC.fireIntervalBase"
-            :disabled="!isConnected"
+            :disabled="!isConnected || !canEditRate"
             @apply="onRateApply"
             @reset="onRateReset"
           />
           <FCBulletEditor
             :checks="selectedFC.checks"
             :known-bullets="knownBullets"
-            :disabled="!isConnected"
+            :allow-random="canUseRandomProjectile"
+            :disabled="!isConnected || !canEditProjectile"
             @apply="onBulletApply"
           />
-          <FCPropsEditor
-            :fc-data="selectedFC"
-            :disabled="!isConnected"
-            @apply="onPropsApply"
-          />
-          <FCFireProjectileEditor
-            :fire-projectile-list="selectedFC.fire_projectile_list"
-            :disabled="!isConnected"
-            @apply="onFPApply"
-          />
-          <FCCheckPropsEditor
-            :checks="selectedFC.checks"
-            :disabled="!isConnected"
-            @apply="onCheckApply"
-          />
+          <p v-if="!canEditRate || !canEditProjectile" class="rounded-lg border border-amber-900/60 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
+            当前角色代理：射速 {{ canEditRate ? '可用' : '不可用' }}，弹种 {{ canEditProjectile ? '可用' : '不可用' }}；随机弹只对 direct_single 代理开放。
+          </p>
         </template>
         </div>
       </div>

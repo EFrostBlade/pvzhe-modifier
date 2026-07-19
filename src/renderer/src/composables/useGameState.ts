@@ -4,7 +4,7 @@
  *   - 解析 WebSocket 消息，维护植物/僵尸列表与战斗状态
  *   - 提供类型安全的命令发送方法
  */
-import { ref, reactive } from 'vue'
+import { ref, reactive, watch } from 'vue'
 import { useWebSocket } from './useWebSocket'
 
 // ─── 类型定义 ─────────────────────────────────────────────────────────────────
@@ -44,6 +44,7 @@ export interface GameStatus {
     time_stopped: boolean
     fog_vision: boolean
     vase_vision: boolean
+    vase_preview_overlay: boolean
     plant_column: boolean
     free_seedbank: boolean
     slots: SlotInfo[]
@@ -277,9 +278,16 @@ export interface FireComponentData {
 
 export interface FieldFCEntity {
     index: number
+    iid?: number
     name: string
     display: string
     gridPos: { x: number; y: number }
+    runtime_access?: string
+    facades?: {
+        fire_interval: boolean
+        projectile_name: boolean
+        projectile_kind: string
+    }
     fire_components: FireComponentData[]
 }
 
@@ -315,6 +323,7 @@ const gameStatus = reactive<GameStatus>({
     time_stopped: false,
     fog_vision: false,
     vase_vision: false,
+    vase_preview_overlay: false,
     plant_column: false,
     free_seedbank: false,
     slots: []
@@ -340,6 +349,8 @@ const baseOverrides = ref<unknown>(null)
 /** 最近命令执行的反馈消息 */
 const lastMessage = ref('')
 const lastMessageType = ref<'ok' | 'error' | ''>('')
+export const VASE_PREVIEW_PREFERENCE_KEY = 'wscheat.feature.vasePreviewOverlay'
+const vasePreviewOverlayPreference = ref<boolean | null>(loadBooleanPreference(VASE_PREVIEW_PREFERENCE_KEY))
 
 /** 是否已初始化消息监听（防止重复注册） */
 let initialized = false
@@ -355,6 +366,24 @@ let _isConnected: ReturnType<typeof import('./useWebSocket').useWebSocket>['isCo
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function loadBooleanPreference(key: string): boolean | null {
+    try {
+        const value = localStorage.getItem(key)
+        if (value === 'true') return true
+        if (value === 'false') return false
+    } catch { /* storage may be unavailable in isolated renderers */ }
+    return null
+}
+
+function saveBooleanPreference(key: string, value: boolean) {
+    try { localStorage.setItem(key, String(value)) } catch { /* keep runtime control usable */ }
+}
+
+export function rememberVasePreviewOverlayPreference(enabled: boolean) {
+    vasePreviewOverlayPreference.value = enabled
+    saveBooleanPreference(VASE_PREVIEW_PREFERENCE_KEY, enabled)
 }
 
 function extractArray(payload: unknown, keys: string[] = []): unknown[] {
@@ -423,6 +452,18 @@ export function useGameState() {
             }
         }, 1000)
 
+        watch(isConnected, connected => {
+            if (!connected) return
+            vasePreviewOverlayPreference.value = loadBooleanPreference(VASE_PREVIEW_PREFERENCE_KEY)
+            setTimeout(() => {
+                if (!_isConnected?.value || !_sendJSON || vasePreviewOverlayPreference.value === null) return
+                _sendJSON({
+                    cmd: 'set_vase_preview_overlay',
+                    enabled: vasePreviewOverlayPreference.value,
+                })
+            }, 350)
+        })
+
         onMessage((data: unknown) => {
             const msg = data as Record<string, unknown>
 
@@ -455,6 +496,11 @@ export function useGameState() {
                 // query 响应：更新列表
                 if (msg.cmd === 'query_plants' && msg.data) {
                     plants.value = normalizeCardList(msg.data, ['plants'])
+                }
+
+                if (msg.cmd === 'set_vase_preview_overlay' && msg.status === 'ok' && msg.data) {
+                    const d = msg.data as { enabled?: boolean }
+                    if (typeof d.enabled === 'boolean') gameStatus.vase_preview_overlay = d.enabled
                 }
                 if (msg.cmd === 'query_zombies' && msg.data) {
                     zombies.value = normalizeCardList(msg.data, ['zombies'])
@@ -577,17 +623,15 @@ export function useGameState() {
     function setFreePlace(enabled: boolean) { cmd({ cmd: 'set_free_place', enabled }) }
     function setConveyorFull(enabled: boolean) { cmd({ cmd: 'set_conveyor_full', enabled }) }
     function setSeedRainFast(enabled: boolean) { cmd({ cmd: 'set_seed_rain_fast', enabled }) }
-    function setKeepDisposablePlants(enabled: boolean) { cmd({ cmd: 'set_keep_disposable_plants', enabled }) }
     function setCannonNoCooldown(enabled: boolean) { cmd({ cmd: 'set_cannon_no_cooldown', enabled }) }
     function clearCraters() { cmd({ cmd: 'clear_craters' }) }
-    function setNoCraters(enabled: boolean) { cmd({ cmd: 'set_no_craters', enabled }) }
     function setNoThunderFlash(enabled: boolean) { cmd({ cmd: 'set_no_thunder_flash', enabled }) }
-    function setPlantInvincible(enabled: boolean) { cmd({ cmd: 'set_plant_invincible', enabled }) }
-    function setZombieInvincible(enabled: boolean) { cmd({ cmd: 'set_zombie_invincible', enabled }) }
     function pauseSpawn(enabled: boolean) { cmd({ cmd: 'pause_spawn', enabled }) }
-    function setTimeStop(enabled: boolean) { cmd({ cmd: 'set_time_stop', enabled }) }
     function setFogVision(enabled: boolean) { cmd({ cmd: 'set_fog_vision', enabled }) }
-    function setVaseVision(enabled: boolean) { cmd({ cmd: 'set_vase_vision', enabled }) }
+    function setVasePreviewOverlay(enabled: boolean) {
+        rememberVasePreviewOverlayPreference(enabled)
+        cmd({ cmd: 'set_vase_preview_overlay', enabled })
+    }
     function setPlantColumn(enabled: boolean) { cmd({ cmd: 'set_plant_column', enabled }) }
     function setFreeSeedbank(enabled: boolean) { cmd({ cmd: 'set_free_seedbank', enabled }) }
     function instantWin() { cmd({ cmd: 'instant_win' }) }
@@ -621,30 +665,6 @@ export function useGameState() {
     }
     function queryZombiesField(filter?: EntityFilter) {
         const o: Record<string, unknown> = { cmd: 'query_zombies_field' }
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
-    // ─── 场上实体修改 ────────────────────────────────────────────────────────
-    function modifyPlants(props: Record<string, unknown>, filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'modify_plants', props }
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
-    function modifyZombies(props: Record<string, unknown>, filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'modify_zombies', props }
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
-    // ─── 场上实体动作 ────────────────────────────────────────────────────────
-    function plantAction(action: string, args?: Record<string, unknown>, filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'plant_action', action }
-        if (args && Object.keys(args).length > 0) o.args = args
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
-    function zombieAction(action: string, args?: Record<string, unknown>, filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'zombie_action', action }
-        if (args && Object.keys(args).length > 0) o.args = args
         if (filter && Object.keys(filter).length > 0) o.filter = filter
         cmd(o)
     }
@@ -714,21 +734,6 @@ export function useGameState() {
         if (filter && Object.keys(filter).length > 0) o.filter = filter
         cmd(o)
     }
-    function setFireProps(params: Record<string, unknown>, filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'set_fire_props', params }
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
-    function setFireProjectileProps(params: Record<string, unknown>, filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'set_fire_projectile_props', params }
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
-    function setCheckProps(params: Record<string, unknown>, filter?: EntityFilter) {
-        const o: Record<string, unknown> = { cmd: 'set_check_props', params }
-        if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
-    }
     function setBaseFireRate(params: Record<string, unknown>) { cmd({ cmd: 'set_base_fire_rate', params }) }
     function setBaseBulletType(params: Record<string, unknown>) { cmd({ cmd: 'set_base_bullet_type', params }) }
     function setBaseFireProps(params: Record<string, unknown>) { cmd({ cmd: 'set_base_fire_props', params }) }
@@ -763,21 +768,18 @@ export function useGameState() {
         // 解锁
         unlockAllCards, unlockAllCostumes, unlockAllLevels, completeAllDailyChallenges,
         // 战斗
-        setNoFail, setNoCost, setNoCooldown, setFreePlace, pauseSpawn, setTimeStop,
-        setConveyorFull, setSeedRainFast, setKeepDisposablePlants,
-        setCannonNoCooldown, clearCraters, setNoCraters, setNoThunderFlash,
-        setPlantInvincible, setZombieInvincible,
-        setFogVision, setVaseVision, setPlantColumn, setFreeSeedbank, instantWin,
+        setNoFail, setNoCost, setNoCooldown, setFreePlace, pauseSpawn,
+        setConveyorFull, setSeedRainFast,
+        setCannonNoCooldown, clearCraters, setNoThunderFlash,
+        setFogVision, setVasePreviewOverlay, setPlantColumn, setFreeSeedbank, instantWin,
         // 放置
         placePlant, placeZombie,
         // 卡槽
         setSlot, setPacketCost, setPacketCooldown, setSlotCount,
         // 查询
         getStatus, queryPlants, queryZombies,
-        // 场上实体查询/修改/动作
+        // 场上实体只读查询
         queryPlantsField, queryZombiesField,
-        modifyPlants, modifyZombies,
-        plantAction, zombieAction,
         // 基础配置查询/修改
         queryConfigPlants, queryConfigZombies, queryConfigProjectiles,
         modifyConfigPlants, modifyConfigZombies, modifyConfigProjectiles,
@@ -785,7 +787,6 @@ export function useGameState() {
         fieldFCPlants, configFireComponents, baseOverrides,
         queryFireComponents, queryConfigFireComponents,
         setFireRate, resetFireRate, setBulletType,
-        setFireProps, setFireProjectileProps, setCheckProps,
         setBaseFireRate, setBaseBulletType, setBaseFireProps,
         setBaseFireProjectileProps, setBaseCheckProps,
         clearBaseOverrides, queryBaseOverrides,

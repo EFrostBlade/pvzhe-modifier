@@ -6,7 +6,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useGameDir } from '../composables/useGameDir'
 import { useModUpdate } from '../composables/useModUpdate'
-import { useBootstrapPatch } from '../composables/useBootstrapPatch'
+import { useDllPatch } from '../composables/useDllPatch'
 import type { UpdaterEvent } from '../types/api'
 
 const { gameDir } = useGameDir()
@@ -19,20 +19,21 @@ const {
   checkUpdate, downloadUpdate
 } = useModUpdate()
 const {
-  isBusy: isBootstrapBusy,
-  isProbing: isBootstrapProbing,
-  isEnsuring: isBootstrapEnsuring,
-  isRestoring: isBootstrapRestoring,
-  progressPercent: bootstrapPercent,
-  progressMessage: bootstrapProgressMessage,
-  message: bootstrapMessage,
-  messageType: bootstrapMessageType,
-  status: bootstrapStatus,
-  registerProgressListener: registerBootstrapProgressListener,
-  probeBootstrap,
-  ensureBootstrap,
-  restoreBootstrap
-} = useBootstrapPatch()
+  isBusy: isDllPatchBusy,
+  isProbing: isDllPatchProbing,
+  isEnsuring: isDllPatchEnsuring,
+  isRestoring: isDllPatchRestoring,
+  progressPercent: dllPatchPercent,
+  progressMessage: dllPatchProgressMessage,
+  message: dllPatchMessage,
+  messageType: dllPatchMessageType,
+  status: dllPatchStatus,
+  lastProbe: dllPatchProbe,
+  registerProgressListener: registerDllPatchProgressListener,
+  probeDllPatch,
+  ensureDllPatch,
+  restoreDllPatch
+} = useDllPatch()
 
 // ─── 启动器自更新状态 ────────────────────────────────────────────────────────
 const updaterMessage = ref('')
@@ -42,13 +43,15 @@ const appUpdaterProgress = ref(0)   // 启动器下载进度
 
 // ─── 生命周期：注册进度监听器与更新器事件监听 ────────────────────────────────
 let cleanupProgress: (() => void) | null = null
-let cleanupBootstrapProgress: (() => void) | null = null
+let cleanupDllPatchProgress: (() => void) | null = null
 let cleanupUpdater: (() => void) | null = null
 
 onMounted(() => {
   // 注册 Mod 下载进度监听
   cleanupProgress = registerProgressListener()
-  cleanupBootstrapProgress = registerBootstrapProgressListener()
+  cleanupDllPatchProgress = registerDllPatchProgressListener()
+
+  if (gameDir.value) void probeDllPatch(gameDir.value)
 
   // 注册启动器更新事件监听
   cleanupUpdater = window.api.onUpdaterEvent((event: UpdaterEvent) => {
@@ -88,7 +91,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   cleanupProgress?.()
-  cleanupBootstrapProgress?.()
+  cleanupDllPatchProgress?.()
   cleanupUpdater?.()
 })
 
@@ -97,17 +100,17 @@ async function installAppUpdate() {
   await window.api.installAppUpdate()
 }
 
-async function checkBootstrap() {
-  await probeBootstrap(gameDir.value)
+async function checkDllPatch() {
+  await probeDllPatch(gameDir.value)
 }
 
-async function repairBootstrap() {
-  await ensureBootstrap(gameDir.value)
+async function repairDllPatch() {
+  await ensureDllPatch(gameDir.value)
 }
 
-async function restoreBootstrapBackup() {
-  if (!window.confirm('恢复最近一次启动补丁备份？当前游戏 PCK 会被覆盖。')) return
-  await restoreBootstrap(gameDir.value)
+async function restoreDllPatchBackup() {
+  if (!window.confirm('恢复最近一次 DLL patch 前的原始逻辑 DLL？WsCheat.pck 不会被删除。')) return
+  await restoreDllPatch(gameDir.value)
 }
 </script>
 
@@ -122,69 +125,69 @@ async function restoreBootstrapBackup() {
       Mod 管理
     </h2>
 
-    <!-- C# 版本启动补丁 -->
+    <!-- PC C# DLL patch -->
     <div class="space-y-2 border-t border-gray-700 pt-3">
       <div class="flex items-center justify-between gap-2">
-        <span class="text-xs font-medium text-gray-300">启动补丁</span>
+        <span class="text-xs font-medium text-gray-300">DLL 补丁</span>
         <span
-          v-if="bootstrapStatus"
+          v-if="dllPatchStatus"
           class="rounded px-2 py-0.5 text-[11px] font-mono"
           :class="{
-            'bg-emerald-900/60 text-emerald-300': bootstrapStatus === 'ready',
-            'bg-amber-900/60 text-amber-300': bootstrapStatus === 'needs_patch' || bootstrapStatus === 'repairable',
-            'bg-red-900/60 text-red-300': bootstrapStatus === 'unsupported' || bootstrapStatus === 'missing' || bootstrapStatus === 'error'
+            'bg-emerald-900/60 text-emerald-300': dllPatchStatus === 'ready',
+            'bg-amber-900/60 text-amber-300': dllPatchStatus === 'needs_patch' || dllPatchStatus === 'repairable',
+            'bg-red-900/60 text-red-300': dllPatchStatus === 'unsupported' || dllPatchStatus === 'missing' || dllPatchStatus === 'error'
           }"
         >
-          {{ bootstrapStatus }}
+          {{ dllPatchStatus }}
         </span>
       </div>
 
       <div class="grid grid-cols-3 gap-1.5">
         <button
-          @click="checkBootstrap"
-          :disabled="isBootstrapBusy || !gameDir"
+          @click="checkDllPatch"
+          :disabled="isDllPatchBusy || !gameDir"
           class="rounded bg-gray-700 px-2 py-1.5 text-xs text-gray-100 hover:bg-gray-600 disabled:opacity-40"
         >
-          <span v-if="isBootstrapProbing">检查中…</span>
+          <span v-if="isDllPatchProbing">检查中…</span>
           <span v-else>检查</span>
         </button>
         <button
-          @click="repairBootstrap"
-          :disabled="isBootstrapBusy || !gameDir"
+          @click="repairDllPatch"
+          :disabled="isDllPatchBusy || !gameDir"
           class="rounded bg-blue-700 px-2 py-1.5 text-xs text-white hover:bg-blue-600 disabled:opacity-40"
         >
-          <span v-if="isBootstrapEnsuring">安装中…</span>
+          <span v-if="isDllPatchEnsuring">安装中…</span>
           <span v-else>安装/修复</span>
         </button>
         <button
-          @click="restoreBootstrapBackup"
-          :disabled="isBootstrapBusy || !gameDir"
+          @click="restoreDllPatchBackup"
+          :disabled="isDllPatchBusy || !gameDir || !dllPatchProbe?.canRestore"
           class="rounded bg-amber-800 px-2 py-1.5 text-xs text-white hover:bg-amber-700 disabled:opacity-40"
         >
-          <span v-if="isBootstrapRestoring">恢复中…</span>
+          <span v-if="isDllPatchRestoring">恢复中…</span>
           <span v-else>恢复</span>
         </button>
       </div>
 
-      <div v-if="isBootstrapEnsuring" class="space-y-1">
+      <div v-if="isDllPatchEnsuring" class="space-y-1">
         <div class="h-1.5 overflow-hidden rounded-full bg-gray-700">
           <div
             class="h-full rounded-full bg-blue-500 transition-all duration-200"
-            :style="{ width: `${bootstrapPercent}%` }"
+            :style="{ width: `${dllPatchPercent}%` }"
           />
         </div>
-        <p class="truncate text-[11px] text-gray-400">{{ bootstrapProgressMessage }}</p>
+        <p class="truncate text-[11px] text-gray-400">{{ dllPatchProgressMessage }}</p>
       </div>
 
       <p
-        v-if="bootstrapMessage"
+        v-if="dllPatchMessage"
         class="select-text whitespace-pre-wrap break-all rounded px-2 py-1.5 text-[11px]"
         :class="{
-          'bg-green-900/50 text-green-300': bootstrapMessageType === 'success',
-          'bg-red-900/50 text-red-300': bootstrapMessageType === 'error',
-          'bg-gray-700 text-gray-300': bootstrapMessageType === 'info'
+          'bg-green-900/50 text-green-300': dllPatchMessageType === 'success',
+          'bg-red-900/50 text-red-300': dllPatchMessageType === 'error',
+          'bg-gray-700 text-gray-300': dllPatchMessageType === 'info'
         }"
-      >{{ bootstrapMessage }}</p>
+      >{{ dllPatchMessage }}</p>
     </div>
 
     <!-- 版本信息行 -->

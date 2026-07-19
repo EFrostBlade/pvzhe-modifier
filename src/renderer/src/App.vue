@@ -17,7 +17,6 @@ import SlotEditor from './components/SlotEditor.vue'
 import FieldPlacementEditor from './components/FieldPlacementEditor.vue'
 import AttributeEditor from './components/AttributeEditor.vue'
 import FireComponentPanel from './components/FireComponentPanel.vue'
-import RelayLobby from './components/RelayLobby.vue'
 import AboutPage from './components/AboutPage.vue'
 import { useGameState } from './composables/useGameState'
 import { useSavedGameConfig } from './composables/useSavedGameConfig'
@@ -59,7 +58,6 @@ onMounted(async () => {
 const TABS = [
   { id: 'console',     label: '中控台' },
   { id: 'commands',    label: '内置指令' },
-  { id: 'relay',       label: '联机大厅' },
   { id: 'common',      label: '功能设置' },
   { id: 'placement',   label: '场地修改' },
   { id: 'slot',        label: '卡槽修改' },
@@ -137,7 +135,6 @@ const activeTab = ref<TabId>('console')
         <div class="flex-1 min-h-0 flex flex-col">
           <ConsolePanel          v-show="activeTab === 'console'"    class="flex-1 min-h-0" />
           <ConsoleCommandPanel   v-show="activeTab === 'commands'"   class="flex-1 min-h-0" />
-          <RelayLobby            v-if="activeTab === 'relay'"       class="flex-1 min-h-0" />
           <FieldEditor           v-show="activeTab === 'common'"     class="flex-1 min-h-0 rounded-xl bg-gray-800" />
           <FieldPlacementEditor  v-show="activeTab === 'placement'"  class="flex-1 min-h-0 rounded-xl bg-gray-800" />
           <SlotEditor            v-show="activeTab === 'slot'"       class="flex-1 min-h-0 rounded-xl bg-gray-800" />

@@ -14,6 +14,7 @@ export interface MobileQuickActionDefinition {
   cmd: string
   payload?: Record<string, unknown>
   statusKey?: BooleanStatusKey
+  experimental?: boolean
 }
 
 export interface RecentCard {
@@ -43,8 +44,10 @@ export const mobileQuickActionCatalog: MobileQuickActionDefinition[] = [
   { id: 'seed_rain_fast', label: '种子雨极速', category: '战斗', tone: 'warn', cmd: 'set_seed_rain_fast', statusKey: 'seed_rain_fast' },
   { id: 'free_seedbank', label: '自由选卡', category: '特殊', tone: 'warn', cmd: 'set_free_seedbank', statusKey: 'free_seedbank' },
   { id: 'fog_vision', label: '浓雾透视', category: '特殊', tone: 'warn', cmd: 'set_fog_vision', statusKey: 'fog_vision' },
+  { id: 'vase_preview_overlay', label: '固定内容花瓶预览', category: '特殊', tone: 'warn', cmd: 'set_vase_preview_overlay', statusKey: 'vase_preview_overlay', experimental: true },
   { id: 'plant_column', label: '竖排种植', category: '特殊', tone: 'warn', cmd: 'set_plant_column', statusKey: 'plant_column' },
   { id: 'no_thunder_flash', label: '屏蔽雷电', category: '特殊', tone: 'warn', cmd: 'set_no_thunder_flash', statusKey: 'no_thunder_flash' },
+  { id: 'clear_craters', label: '清除弹坑', category: '战斗', tone: 'warn', cmd: 'clear_craters' },
   { id: 'instant_win', label: '直接胜利', category: '战斗', tone: 'danger', cmd: 'instant_win' }
 ]
 

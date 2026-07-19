@@ -13,9 +13,9 @@ const {
   addSun, setSun, addCoin, addCrystal, setCrystal,
   setNoFail, setNoCost, setNoCooldown, setFreePlace,
   setConveyorFull, setSeedRainFast,
-  setCannonNoCooldown, setNoThunderFlash,
+  setCannonNoCooldown, clearCraters, setNoThunderFlash,
   pauseSpawn,
-  setFogVision, setPlantColumn, setFreeSeedbank,
+  setFogVision, setVasePreviewOverlay, setPlantColumn, setFreeSeedbank,
   instantWin, unlockAllCards, unlockAllCostumes, unlockAllLevels, completeAllDailyChallenges,
   getStatus
 } = useGameState()
@@ -27,16 +27,10 @@ const noCooldown  = persistRef('field.noCooldown',  false)
 const freePlace   = persistRef('field.freePlace',   false)
 const conveyorFull = persistRef('field.conveyorFull', false)
 const seedRainFast = persistRef('field.seedRainFast', false)
-const keepDisposablePlants = persistRef('field.keepDisposablePlants', false)
 const cannonNoCooldown = persistRef('field.cannonNoCooldown', false)
-const noCraters = persistRef('field.noCraters', false)
 const noThunderFlash = persistRef('field.noThunderFlash', false)
-const plantInvincible = persistRef('field.plantInvincible', false)
-const zombieInvincible = persistRef('field.zombieInvincible', false)
 const paused      = persistRef('field.paused',      false)
-const timeStopped = persistRef('field.timeStopped', false)
 const fogVision   = persistRef('field.fogVision',   false)
-const vaseVision  = persistRef('field.vaseVision',  false)
 const plantColumn = persistRef('field.plantColumn', false)
 const freeSeedbank = persistRef('field.freeSeedbank', false)
 
@@ -44,14 +38,6 @@ const freeSeedbank = persistRef('field.freeSeedbank', false)
 const sunInput  = persistRef('field.sunInput',  1000)
 const coinInput = persistRef('field.coinInput', 1000)
 const crystalInput = persistRef('field.crystalInput', 10)
-
-// 0.23.5 C# 首轮迁移已确认无效/暂不适配的功能不再自动下发。
-keepDisposablePlants.value = false
-noCraters.value = false
-plantInvincible.value = false
-zombieInvincible.value = false
-timeStopped.value = false
-vaseVision.value = false
 
 // ── 从服务端 get_status 同步开关 → 本地（server 为准） ──────────────────────
 watch(() => gameStatus.no_fail,      v => { noFail.value      = v })
@@ -238,17 +224,6 @@ watch(isConnected, (connected) => {
           </div>
            </label>
 
-           <label class="flex items-center justify-between rounded-lg border border-amber-800/60 bg-gray-950 px-3 py-2 opacity-60 cursor-not-allowed"
-            title="0.23.5 C# 暂不适配场上植物实时批量修改">
-          <span class="text-sm text-gray-400">一次性植物保留 <span class="text-[11px] text-amber-300">无效</span></span>
-          <div class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200"
-            :class="keepDisposablePlants ? 'bg-green-500' : 'bg-gray-600'">
-            <input type="checkbox" v-model="keepDisposablePlants" disabled class="sr-only" />
-            <span class="inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200"
-               :class="keepDisposablePlants ? 'translate-x-[18px]' : 'translate-x-0.5'"></span>
-          </div>
-           </label>
-
            <label class="flex items-center justify-between rounded-lg bg-gray-900 px-3 py-2 cursor-pointer"
             :class="{ 'opacity-40 pointer-events-none': !isConnected }">
           <span class="text-sm text-gray-200">炮类无冷却</span>
@@ -260,44 +235,11 @@ watch(isConnected, (connected) => {
           </div>
            </label>
 
-           <label class="flex items-center justify-between rounded-lg border border-amber-800/60 bg-gray-950 px-3 py-2 opacity-60 cursor-not-allowed"
-            title="0.23.5 C# 当前无效，暂时搁置">
-          <span class="text-sm text-gray-400">无弹坑 <span class="text-[11px] text-amber-300">无效</span></span>
-          <div class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200"
-            :class="noCraters ? 'bg-green-500' : 'bg-gray-600'">
-            <input type="checkbox" v-model="noCraters" disabled class="sr-only" />
-            <span class="inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200"
-               :class="noCraters ? 'translate-x-[18px]' : 'translate-x-0.5'"></span>
-          </div>
-           </label>
-
-        <button disabled
-          class="col-span-2 rounded-lg border border-amber-800/60 bg-gray-950 px-3 py-2 text-sm font-medium text-gray-400
+        <button @click="clearCraters()" :disabled="!isConnected"
+          class="col-span-2 rounded-lg bg-amber-700 px-3 py-2 text-sm font-medium text-white hover:bg-amber-600
                  disabled:opacity-40 disabled:cursor-not-allowed">
-          清除场上弹坑（无效）
+          清除场上弹坑
         </button>
-
-           <label class="flex items-center justify-between rounded-lg border border-amber-800/60 bg-gray-950 px-3 py-2 opacity-60 cursor-not-allowed"
-            title="0.23.5 C# 暂不适配场上植物实时批量修改">
-          <span class="text-sm text-gray-400">植物无敌 <span class="text-[11px] text-amber-300">无效</span></span>
-          <div class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200"
-            :class="plantInvincible ? 'bg-emerald-500' : 'bg-gray-600'">
-            <input type="checkbox" v-model="plantInvincible" disabled class="sr-only" />
-            <span class="inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200"
-               :class="plantInvincible ? 'translate-x-[18px]' : 'translate-x-0.5'"></span>
-          </div>
-           </label>
-
-           <label class="flex items-center justify-between rounded-lg border border-amber-800/60 bg-gray-950 px-3 py-2 opacity-60 cursor-not-allowed"
-            title="0.23.5 C# 暂不适配场上僵尸实时批量修改">
-          <span class="text-sm text-gray-400">僵尸无敌 <span class="text-[11px] text-amber-300">无效</span></span>
-          <div class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200"
-            :class="zombieInvincible ? 'bg-rose-500' : 'bg-gray-600'">
-            <input type="checkbox" v-model="zombieInvincible" disabled class="sr-only" />
-            <span class="inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200"
-               :class="zombieInvincible ? 'translate-x-[18px]' : 'translate-x-0.5'"></span>
-          </div>
-           </label>
 
         <label class="flex items-center justify-between rounded-lg bg-gray-900 px-3 py-2 cursor-pointer"
                :class="{ 'opacity-40 pointer-events-none': !isConnected }">
@@ -307,17 +249,6 @@ watch(isConnected, (connected) => {
             <input type="checkbox" v-model="paused" @change="pauseSpawn(paused)" class="sr-only" />
             <span class="inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200"
                   :class="paused ? 'translate-x-[18px]' : 'translate-x-0.5'"></span>
-          </div>
-        </label>
-
-        <label class="flex items-center justify-between rounded-lg border border-amber-800/60 bg-gray-950 px-3 py-2 opacity-60 cursor-not-allowed"
-               title="0.23.5 C# 当前无效，暂时搁置">
-          <span class="text-sm text-gray-400">时停 <span class="text-[11px] text-amber-300">无效</span></span>
-          <div class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200"
-               :class="timeStopped ? 'bg-indigo-500' : 'bg-gray-600'">
-            <input type="checkbox" v-model="timeStopped" disabled class="sr-only" />
-            <span class="inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200"
-                  :class="timeStopped ? 'translate-x-[18px]' : 'translate-x-0.5'"></span>
           </div>
         </label>
 
@@ -345,14 +276,16 @@ watch(isConnected, (connected) => {
           </div>
         </label>
 
-        <label class="flex items-center justify-between rounded-lg border border-amber-800/60 bg-gray-950 px-3 py-2 opacity-60 cursor-not-allowed"
-               title="0.23.5 C# 实机会显示空白卡片并导致卡顿，暂时搁置">
-          <span class="text-sm text-gray-400">罐子透视 <span class="text-[11px] text-amber-300">无效</span></span>
+        <label class="flex items-center justify-between rounded-lg border border-cyan-800/60 bg-gray-900 px-3 py-2 cursor-pointer"
+               :class="{ 'opacity-40 pointer-events-none': !isConnected }"
+               title="实验性功能：只显示已有固定 packetConfig 的花瓶内容">
+          <span class="text-sm text-gray-200">固定内容花瓶预览 <span class="text-[11px] text-cyan-300">Experimental</span></span>
           <div class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200"
-               :class="vaseVision ? 'bg-cyan-500' : 'bg-gray-600'">
-            <input type="checkbox" v-model="vaseVision" disabled class="sr-only" />
+               :class="gameStatus.vase_preview_overlay ? 'bg-cyan-500' : 'bg-gray-600'">
+            <input type="checkbox" :checked="gameStatus.vase_preview_overlay"
+                   @change="setVasePreviewOverlay(!gameStatus.vase_preview_overlay)" class="sr-only" />
             <span class="inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-200"
-                  :class="vaseVision ? 'translate-x-[18px]' : 'translate-x-0.5'"></span>
+                  :class="gameStatus.vase_preview_overlay ? 'translate-x-[18px]' : 'translate-x-0.5'"></span>
           </div>
         </label>
 

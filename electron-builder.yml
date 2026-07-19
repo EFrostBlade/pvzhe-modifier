@@ -12,14 +12,13 @@ files:
   - out/**/*
   - "!out/renderer/assets/*.map"
 
-# GDRE is bundled so users do not need to install extraction/patch tools.
+# The self-contained DLL patcher is bundled so users do not need a .NET runtime.
 extraResources:
-  - from: ../GDRE_tools-v2.6.0-beta.3-windows
-    to: gdre
+  - from: .cache/dll-patcher
+    to: dll-patcher
     filter:
-      - gdre_tools.exe
-      - gdre_tools.pck
-      - GodotMonoDecompNativeAOT.dll
+      - WsCheat.DllPatcher.exe
+      - WsCheat.RuntimeReference.dll
 
 # Windows 平台配置
 win:

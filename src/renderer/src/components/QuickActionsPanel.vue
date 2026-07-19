@@ -8,9 +8,9 @@ const {
   addSun, addCoin, addCrystal,
   setNoFail, setNoCost, setNoCooldown, setFreePlace,
   setConveyorFull, setSeedRainFast,
-  setCannonNoCooldown, setNoThunderFlash,
+  setCannonNoCooldown, clearCraters, setNoThunderFlash,
   pauseSpawn,
-  setFogVision, setPlantColumn, setFreeSeedbank,
+  setFogVision, setVasePreviewOverlay, setPlantColumn, setFreeSeedbank,
   instantWin, getStatus,
 } = useGameState()
 
@@ -19,6 +19,7 @@ type BaseAction = {
   label: string
   category: string
   disabled?: boolean
+  experimental?: boolean
   note?: string
 }
 
@@ -45,9 +46,6 @@ const pinnedActionIds = persistRef<string[]>('quickActions.pinned', [
   'pause_spawn',
 ])
 
-const disabledFieldEditNote = '0.23.5 C# 暂不适配场上对象实时批量修改'
-const disabledParkedNote = '0.23.5 C# 当前无效，暂时搁置'
-
 const actions: QuickAction[] = [
   { id: 'no_fail', label: '不会失败', category: '战斗', type: 'toggle', enabled: () => gameStatus.no_fail, run: setNoFail },
   { id: 'no_cost', label: '免费种植', category: '战斗', type: 'toggle', enabled: () => gameStatus.no_cost, run: setNoCost },
@@ -55,19 +53,14 @@ const actions: QuickAction[] = [
   { id: 'free_place', label: '自由放置', category: '战斗', type: 'toggle', enabled: () => gameStatus.free_place, run: setFreePlace },
   { id: 'conveyor_full', label: '传送带填满', category: '战斗', type: 'toggle', enabled: () => gameStatus.conveyor_full, run: setConveyorFull },
   { id: 'seed_rain_fast', label: '种子雨极速', category: '战斗', type: 'toggle', enabled: () => gameStatus.seed_rain_fast, run: setSeedRainFast },
-  { id: 'keep_disposable_plants', label: '一次性植物保留', category: '战斗', type: 'toggle', enabled: () => false, run: () => undefined, disabled: true, note: disabledFieldEditNote },
   { id: 'cannon_no_cooldown', label: '炮类无冷却', category: '战斗', type: 'toggle', enabled: () => gameStatus.cannon_no_cooldown, run: setCannonNoCooldown },
-  { id: 'no_craters', label: '无弹坑', category: '战斗', type: 'toggle', enabled: () => false, run: () => undefined, disabled: true, note: disabledParkedNote },
-  { id: 'plant_invincible', label: '植物无敌', category: '战斗', type: 'toggle', enabled: () => false, run: () => undefined, disabled: true, note: disabledFieldEditNote },
-  { id: 'zombie_invincible', label: '僵尸无敌', category: '战斗', type: 'toggle', enabled: () => false, run: () => undefined, disabled: true, note: disabledFieldEditNote },
   { id: 'pause_spawn', label: '暂停刷怪', category: '战斗', type: 'toggle', enabled: () => gameStatus.pause_spawn, run: pauseSpawn },
-  { id: 'time_stopped', label: '时停', category: '战斗', type: 'toggle', enabled: () => false, run: () => undefined, disabled: true, note: disabledParkedNote },
   { id: 'fog_vision', label: '浓雾透视', category: '特殊', type: 'toggle', enabled: () => gameStatus.fog_vision, run: setFogVision },
-  { id: 'vase_vision', label: '罐子透视', category: '特殊', type: 'toggle', enabled: () => false, run: () => undefined, disabled: true, note: '0.23.5 C# 实机会显示空白卡片并导致卡顿' },
+  { id: 'vase_preview_overlay', label: '固定内容花瓶预览', category: '实验', type: 'toggle', enabled: () => gameStatus.vase_preview_overlay, run: setVasePreviewOverlay, experimental: true, note: 'Experimental：只预览已有固定 packetConfig 的花瓶' },
   { id: 'plant_column', label: '竖排种植', category: '特殊', type: 'toggle', enabled: () => gameStatus.plant_column, run: setPlantColumn },
   { id: 'free_seedbank', label: '自由选卡', category: '特殊', type: 'toggle', enabled: () => gameStatus.free_seedbank, run: setFreeSeedbank },
   { id: 'no_thunder_flash', label: '屏蔽雷电', category: '特殊', type: 'toggle', enabled: () => gameStatus.no_thunder_flash, run: setNoThunderFlash },
-  { id: 'clear_craters', label: '清除弹坑', category: '按钮', type: 'button', run: () => undefined, disabled: true, note: disabledParkedNote },
+  { id: 'clear_craters', label: '清除弹坑', category: '按钮', type: 'button', run: clearCraters },
   { id: 'instant_win', label: '直接胜利', category: '按钮', type: 'button', tone: 'danger', run: instantWin },
   { id: 'add_sun_1000', label: '阳光 +1000', category: '按钮', type: 'button', run: () => addSun(1000) },
   { id: 'add_coin_5000', label: '金币 +5000', category: '按钮', type: 'button', run: () => addCoin(5000) },
@@ -158,6 +151,7 @@ function runAction(action: QuickAction) {
       >
         <span class="truncate">
           {{ action.label }}
+          <span v-if="action.experimental" class="ml-1 text-[11px] text-cyan-300">Experimental</span>
           <span v-if="action.disabled" class="ml-1 text-[11px] text-amber-300">无效</span>
         </span>
         <span
@@ -196,6 +190,7 @@ function runAction(action: QuickAction) {
         >
           <span class="truncate">
             {{ action.label }}
+            <span v-if="action.experimental" class="ml-1 text-cyan-300">Experimental</span>
             <span v-if="action.disabled" class="ml-1 text-amber-300">无效</span>
           </span>
           <span

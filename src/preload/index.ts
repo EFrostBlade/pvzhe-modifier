@@ -15,13 +15,13 @@ export interface ModDownloadProgress {
     total: number
 }
 
-export interface BootstrapProgress {
+export interface DllPatchProgress {
     phase: string
     percent?: number
     message: string
 }
 
-export type BootstrapStatus =
+export type DllPatchStatus =
     | 'ready'
     | 'needs_patch'
     | 'repairable'
@@ -29,28 +29,37 @@ export type BootstrapStatus =
     | 'missing'
     | 'error'
 
-export interface BootstrapProbeResult {
-    status: BootstrapStatus
+export interface DllPatchProbeResult {
+    status: DllPatchStatus
     message: string
     canPatch: boolean
+    canRestore: boolean
     gameDir: string
-    pckPath?: string
+    dllPath?: string
+    modPath?: string
+    payloadPath?: string
     currentHash?: string
     targetHash?: string
     patchedHash?: string
-    bootstrapVersion?: string
+    patchVersion?: string
     gameVersion?: string
     modVersion?: string
     backupPath?: string
+    toolAvailable?: boolean
+    payloadReady?: boolean
+    modReady?: boolean
 }
 
-export interface BootstrapEnsureResult {
+export interface DllPatchEnsureResult {
     success: boolean
-    status: BootstrapStatus
+    status: DllPatchStatus
     message: string
     patched: boolean
+    payloadInstalled: boolean
     modInstalled: boolean
-    pckPath?: string
+    dllPath?: string
+    modPath?: string
+    payloadPath?: string
     backupPath?: string
     currentHash?: string
 }
@@ -135,6 +144,7 @@ const api = {
         hasUpdate: boolean
         latestVersion: string
         downloadUrl: string
+        sha256: string
         localVersion: string
     }> => {
         return ipcRenderer.invoke('mod:checkUpdate', gameDir)
@@ -145,30 +155,30 @@ const api = {
      * @param gameDir 游戏安装目录
      * @param downloadUrl 下载地址
      */
-    downloadMod: (gameDir: string, downloadUrl: string): Promise<IpcResult> => {
-        return ipcRenderer.invoke('mod:download', gameDir, downloadUrl)
+    downloadMod: (gameDir: string, downloadUrl: string, expectedSha256?: string): Promise<IpcResult> => {
+        return ipcRenderer.invoke('mod:download', gameDir, downloadUrl, expectedSha256)
     },
 
-    // ── C# 版本启动补丁 ───────────────────────────────────────────────────────
+    // ── PC C# DLL patch ────────────────────────────────────────────────────────
     /**
-     * 检查游戏 PCK 是否已安装 bootstrap 补丁
+     * 检查游戏逻辑 DLL 是否已安装 patch
      */
-    probeBootstrap: (gameDir: string): Promise<BootstrapProbeResult> => {
-        return ipcRenderer.invoke('bootstrap:probe', gameDir)
-    },
-
-    /**
-     * 启动前确保 bootstrap 补丁和 WsCheat.pck 已安装
-     */
-    ensureBootstrap: (gameDir: string): Promise<BootstrapEnsureResult> => {
-        return ipcRenderer.invoke('bootstrap:ensure', gameDir)
+    probeDllPatch: (gameDir: string): Promise<DllPatchProbeResult> => {
+        return ipcRenderer.invoke('dllPatch:probe', gameDir)
     },
 
     /**
-     * 恢复最近一次 bootstrap 安装前的 PCK 备份
+     * 启动前确保 DLL patch、payload 和 WsCheat.pck 已安装
      */
-    restoreBootstrap: (gameDir: string): Promise<IpcResult> => {
-        return ipcRenderer.invoke('bootstrap:restore', gameDir)
+    ensureDllPatch: (gameDir: string): Promise<DllPatchEnsureResult> => {
+        return ipcRenderer.invoke('dllPatch:ensure', gameDir)
+    },
+
+    /**
+     * 恢复最近一次 DLL patch 前的原始逻辑 DLL
+     */
+    restoreDllPatch: (gameDir: string): Promise<IpcResult> => {
+        return ipcRenderer.invoke('dllPatch:restore', gameDir)
     },
 
     // ── 应用信息与自更新 ──────────────────────────────────────────────────────
@@ -212,15 +222,15 @@ const api = {
     },
 
     /**
-     * 监听 bootstrap 下载/打补丁进度
+     * 监听 DLL patch 下载/替换进度
      */
-    onBootstrapProgress: (callback: (data: BootstrapProgress) => void): (() => void) => {
-        const listener = (_event: Electron.IpcRendererEvent, data: BootstrapProgress) => {
+    onDllPatchProgress: (callback: (data: DllPatchProgress) => void): (() => void) => {
+        const listener = (_event: Electron.IpcRendererEvent, data: DllPatchProgress) => {
             callback(data)
         }
-        ipcRenderer.on('bootstrap:progress', listener)
+        ipcRenderer.on('dllPatch:progress', listener)
         return () => {
-            ipcRenderer.removeListener('bootstrap:progress', listener)
+            ipcRenderer.removeListener('dllPatch:progress', listener)
         }
     },
 

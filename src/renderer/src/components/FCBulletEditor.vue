@@ -3,7 +3,7 @@
  * 子弹类型编辑器 (共享组件)
  * 用于 FieldFireComponent 和 BaseFireOverride
  */
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import SectionCard from './SectionCard.vue'
 import type { FCCheckItem, FCProjectileRef } from '../composables/useGameState'
 import PropertyHint from './PropertyHint.vue'
@@ -12,7 +12,8 @@ const props = withDefaults(defineProps<{
   checks?: FCCheckItem[]
   knownBullets?: string[]
   disabled?: boolean
-}>(), { checks: () => [], knownBullets: () => [], disabled: false })
+  allowRandom?: boolean
+}>(), { checks: () => [], knownBullets: () => [], disabled: false, allowRandom: true })
 
 const emit = defineEmits<{
   apply: [params: { bullet?: string; random?: boolean; random_pool?: string[]; check_id: number }]
@@ -20,6 +21,9 @@ const emit = defineEmits<{
 
 const bulletMode    = ref<'fixed' | 'random' | 'pool'>('fixed')
 const bulletCheckId = ref(-1)
+watch(() => props.allowRandom, allowed => {
+  if (!allowed && bulletMode.value !== 'fixed') bulletMode.value = 'fixed'
+})
 
 // ── fixed mode ────────────────────────────────────────────────────────────────
 const fixedValue  = ref('')   // actual bullet name to send
@@ -93,14 +97,14 @@ function doApply() {
           <input type="radio" v-model="bulletMode" value="fixed"  class="accent-yellow-500" /> 固定子弹
         </label>
         <PropertyHint prop-key="bullet" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
-        <label class="flex items-center gap-1.5 text-xs cursor-pointer">
+        <label v-if="allowRandom" class="flex items-center gap-1.5 text-xs cursor-pointer">
           <input type="radio" v-model="bulletMode" value="random" class="accent-yellow-500" /> 纯随机
         </label>
-        <PropertyHint prop-key="random" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
-        <label class="flex items-center gap-1.5 text-xs cursor-pointer">
+        <PropertyHint v-if="allowRandom" prop-key="random" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
+        <label v-if="allowRandom" class="flex items-center gap-1.5 text-xs cursor-pointer">
           <input type="radio" v-model="bulletMode" value="pool"   class="accent-yellow-500" /> 自定义池
         </label>
-        <PropertyHint prop-key="random_pool" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
+        <PropertyHint v-if="allowRandom" prop-key="random_pool" label="说明" label-class="text-xs text-gray-400 shrink-0" side="right" />
         <div class="flex items-center gap-1.5 ml-auto text-xs text-gray-400">
           <PropertyHint prop-key="check_id" label="目标检测规则" label-class="text-xs text-gray-400 shrink-0" />
           <select v-model.number="bulletCheckId" class="bg-gray-600 rounded px-2 py-0.5 text-xs outline-none">

@@ -12,13 +12,13 @@ export interface ModDownloadProgress {
     total: number
 }
 
-export interface BootstrapProgress {
+export interface DllPatchProgress {
     phase: string
     percent?: number
     message: string
 }
 
-export type BootstrapStatus =
+export type DllPatchStatus =
     | 'ready'
     | 'needs_patch'
     | 'repairable'
@@ -26,28 +26,37 @@ export type BootstrapStatus =
     | 'missing'
     | 'error'
 
-export interface BootstrapProbeResult {
-    status: BootstrapStatus
+export interface DllPatchProbeResult {
+    status: DllPatchStatus
     message: string
     canPatch: boolean
+    canRestore: boolean
     gameDir: string
-    pckPath?: string
+    dllPath?: string
+    modPath?: string
+    payloadPath?: string
     currentHash?: string
     targetHash?: string
     patchedHash?: string
-    bootstrapVersion?: string
+    patchVersion?: string
     gameVersion?: string
     modVersion?: string
     backupPath?: string
+    toolAvailable?: boolean
+    payloadReady?: boolean
+    modReady?: boolean
 }
 
-export interface BootstrapEnsureResult {
+export interface DllPatchEnsureResult {
     success: boolean
-    status: BootstrapStatus
+    status: DllPatchStatus
     message: string
     patched: boolean
+    payloadInstalled: boolean
     modInstalled: boolean
-    pckPath?: string
+    dllPath?: string
+    modPath?: string
+    payloadPath?: string
     backupPath?: string
     currentHash?: string
 }
@@ -92,14 +101,15 @@ export interface ElectronAPI {
         hasUpdate: boolean
         latestVersion: string
         downloadUrl: string
+        sha256: string
         localVersion: string
     }>
-    downloadMod: (gameDir: string, downloadUrl: string) => Promise<IpcResult>
+    downloadMod: (gameDir: string, downloadUrl: string, expectedSha256?: string) => Promise<IpcResult>
 
-    // ── C# 版本启动补丁 ───────────────────────────────────────────────────────
-    probeBootstrap: (gameDir: string) => Promise<BootstrapProbeResult>
-    ensureBootstrap: (gameDir: string) => Promise<BootstrapEnsureResult>
-    restoreBootstrap: (gameDir: string) => Promise<IpcResult>
+    // ── PC C# DLL patch ────────────────────────────────────────────────────────
+    probeDllPatch: (gameDir: string) => Promise<DllPatchProbeResult>
+    ensureDllPatch: (gameDir: string) => Promise<DllPatchEnsureResult>
+    restoreDllPatch: (gameDir: string) => Promise<IpcResult>
 
     // ── 应用信息与自更新 ─────────────────────────────────────────────────────────
     getAppVersion: () => Promise<string>
@@ -108,7 +118,7 @@ export interface ElectronAPI {
 
     // ── 事件监听（返回清理函数） ───────────────────────────────────────────────────
     onModDownloadProgress: (callback: (data: ModDownloadProgress) => void) => () => void
-    onBootstrapProgress: (callback: (data: BootstrapProgress) => void) => () => void
+    onDllPatchProgress: (callback: (data: DllPatchProgress) => void) => () => void
     onUpdaterEvent: (callback: (data: UpdaterEvent) => void) => () => void
 }
 

@@ -2,37 +2,37 @@
 /**
  * 游戏启动组件
  * 功能：
- *   1. 启动前自动检查并修复 bootstrap / 安装 Mod
+ *   1. 启动前自动检查并修复 DLL patch / 安装 Mod
  *   2. 启动后 3s 延迟自动连接 WebSocket
  *   3. 多种渲染驱动启动方式 + 打开存档目录
  */
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useGameDir } from '../composables/useGameDir'
-import { useBootstrapPatch } from '../composables/useBootstrapPatch'
+import { useDllPatch } from '../composables/useDllPatch'
 import { useWebSocket } from '../composables/useWebSocket'
 
 const { exePath, gameDir } = useGameDir()
 const {
-  ensureBootstrap,
+  ensureDllPatch,
   isEnsuring,
   progressPercent,
   progressMessage,
-  message: bootstrapMessage,
+  message: dllPatchMessage,
   registerProgressListener
-} = useBootstrapPatch()
+} = useDllPatch()
 const { connect } = useWebSocket()
 
 const msg = ref('')
 const msgType = ref<'success' | 'error' | 'info'>('info')
 const isLaunching = ref(false)
-let cleanupBootstrapProgress: (() => void) | null = null
+let cleanupDllPatchProgress: (() => void) | null = null
 
 onMounted(() => {
-  cleanupBootstrapProgress = registerProgressListener()
+  cleanupDllPatchProgress = registerProgressListener()
 })
 
 onUnmounted(() => {
-  cleanupBootstrapProgress?.()
+  cleanupDllPatchProgress?.()
 })
 
 // ─── 渲染驱动选项 ─────────────────────────────────────────────────────────────
@@ -58,11 +58,11 @@ async function launch(driver: string) {
   isLaunching.value = true
   msg.value = ''
 
-  // ── 第一步：自动安装/修复 bootstrap 与 Mod ──────────────────────────────────
-  showMsg('正在检查启动补丁和 Mod…', 'info')
-  const bootstrap = await ensureBootstrap(gameDir.value)
-  if (!bootstrap?.success) {
-    showMsg(bootstrap?.message || bootstrapMessage.value || '启动补丁安装失败', 'error')
+  // ── 第一步：自动安装/修复 DLL patch 与 Mod ──────────────────────────────────
+  showMsg('正在检查 DLL patch 和 Mod…', 'info')
+  const dllPatch = await ensureDllPatch(gameDir.value)
+  if (!dllPatch?.success) {
+    showMsg(dllPatch?.message || dllPatchMessage.value || 'DLL patch 安装失败', 'error')
     isLaunching.value = false
     return
   }
@@ -113,7 +113,7 @@ async function openSaveDir() {
                bg-blue-600 hover:bg-blue-500 active:bg-blue-700
                disabled:opacity-40 disabled:cursor-not-allowed"
       >
-        <span v-if="isEnsuring">正在准备启动补丁 {{ progressPercent }}%…</span>
+        <span v-if="isEnsuring">正在准备 DLL patch {{ progressPercent }}%…</span>
         <span v-else-if="isLaunching">启动中…</span>
         <span v-else>直接启动</span>
       </button>
@@ -142,7 +142,7 @@ async function openSaveDir() {
       </button>
     </div>
 
-    <!-- 启动补丁进度条 -->
+    <!-- DLL patch 进度条 -->
     <div v-if="isEnsuring" class="space-y-1">
       <div class="h-1.5 rounded-full bg-gray-700 overflow-hidden">
         <div

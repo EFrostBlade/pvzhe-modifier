@@ -36,7 +36,7 @@ const publicNotes = [
               <h2 class="mt-1 text-xl font-semibold text-white">杂交重制版修改器</h2>
             </div>
             <p class="max-w-3xl text-sm leading-6 text-gray-300">
-              这是一个面向 PvZ 杂交重制版的免费开源客户端工具，用于连接本机 WsCheat Mod、编辑运行时数据、管理 Mod 更新，并提供联机大厅前端能力。
+              这是一个面向 PvZ 杂交重制版的免费开源客户端工具，用于连接本机 WsCheat Mod、控制已适配功能、查看运行时数据并管理 Mod 更新。
             </p>
           </div>
           <div class="grid w-full gap-2 rounded-lg border border-gray-700 bg-gray-950 p-3 text-xs sm:max-w-[360px] lg:w-[340px] lg:shrink-0">

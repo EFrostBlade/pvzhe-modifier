@@ -5,14 +5,15 @@
  *   2. downloadMod     — 流式下载 .pck 并实时推送进度，完成后覆盖安装并写入 version.json
  *
  * 版本检测设计：
- *   服务端 /api/check-update 返回 { mod: { version, download_url }, app: { version, download_url } }
+ *   服务端 /api/check-update 返回 { mod: { version, download_url, sha256 }, app: { version, download_url } }
  *   客户端将服务端 mod.version 与本地 Mods/version.json 中记录的 modVersion 进行比对。
  *   版本号不同则触发更新下载；安装完成后将服务端版本号写入 version.json。
  */
 import {
     existsSync, mkdirSync, createWriteStream,
-    copyFileSync, unlinkSync, writeFileSync, readFileSync
+    unlinkSync, writeFileSync, readFileSync, renameSync
 } from 'fs'
+import { createHash, randomBytes } from 'crypto'
 import { join } from 'path'
 import { net, type BrowserWindow } from 'electron'
 
@@ -24,6 +25,11 @@ const DEFAULT_UPDATE_SERVER = typeof __PVZHE_UPDATE_SERVER__ === 'string'
 const UPDATE_SERVER = (process.env['PVZHE_UPDATE_SERVER'] || DEFAULT_UPDATE_SERVER).replace(/\/$/, '')
 const VERSION_FILE = 'version.json'
 
+interface FileReplacement {
+    targetPath: string
+    previousPath?: string
+}
+
 interface VersionRecord {
     modVersion: string
 }
@@ -32,6 +38,7 @@ interface CheckUpdateResponse {
     mod: {
         version: string
         download_url: string
+        sha256: string
     }
     app: {
         version: string
@@ -50,6 +57,7 @@ function getHeader(headers: ResponseHeaders, name: string): string | undefined {
 function getJson<T>(url: string, timeoutMs: number): Promise<T> {
     return new Promise((resolve, reject) => {
         const request = net.request({ method: 'GET', url })
+        request.on('redirect', () => request.followRedirect())
         let finished = false
         const timer = setTimeout(() => {
             finished = true
@@ -104,41 +112,98 @@ function readVersionRecord(gameDir: string): VersionRecord {
     }
 }
 
+function uniqueStamp(): string {
+    return `${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}`
+}
+
+function safeUnlink(filePath: string): void {
+    try { unlinkSync(filePath) } catch { /* ignore */ }
+}
+
+function moveFileAtomically(sourcePath: string, targetPath: string): FileReplacement {
+    const previousPath = `${targetPath}.${uniqueStamp()}.previous`
+    const hadPrevious = existsSync(targetPath)
+    let previousMoved = false
+
+    try {
+        if (hadPrevious) {
+            renameSync(targetPath, previousPath)
+            previousMoved = true
+        }
+        renameSync(sourcePath, targetPath)
+    } catch (err) {
+        if (previousMoved && existsSync(previousPath)) {
+            safeUnlink(targetPath)
+            try { renameSync(previousPath, targetPath) } catch { /* preserve original error */ }
+        }
+        throw err
+    }
+
+    return { targetPath, previousPath: previousMoved ? previousPath : undefined }
+}
+
+function commitReplacement(replacement: FileReplacement): void {
+    if (replacement.previousPath) safeUnlink(replacement.previousPath)
+}
+
+function rollbackReplacement(replacement: FileReplacement): void {
+    safeUnlink(replacement.targetPath)
+    if (replacement.previousPath && existsSync(replacement.previousPath)) {
+        try { renameSync(replacement.previousPath, replacement.targetPath) } catch { /* report through caller */ }
+    }
+}
+
 function writeVersionRecord(gameDir: string, record: VersionRecord): void {
     const modsDir = join(gameDir, 'Mods')
     if (!existsSync(modsDir)) mkdirSync(modsDir, { recursive: true })
-    writeFileSync(join(modsDir, VERSION_FILE), JSON.stringify(record, null, 2), 'utf-8')
+    const versionPath = join(modsDir, VERSION_FILE)
+    const tempPath = `${versionPath}.${uniqueStamp()}.tmp`
+    writeFileSync(tempPath, JSON.stringify(record, null, 2), 'utf-8')
+    try {
+        const replacement = moveFileAtomically(tempPath, versionPath)
+        commitReplacement(replacement)
+    } catch (err) {
+        safeUnlink(tempPath)
+        throw err
+    }
 }
 
 export async function checkModUpdate(gameDir?: string): Promise<{
     hasUpdate: boolean
     latestVersion: string
     downloadUrl: string
+    sha256: string
     localVersion: string
 }> {
     const response = await getJson<CheckUpdateResponse>(`${UPDATE_SERVER}/api/check-update`, 8000)
     const { mod } = response
     const remoteVersion = mod.version
     const downloadUrl = mod.download_url
+    const sha256 = mod.sha256
 
     if (!gameDir) {
-        return { hasUpdate: false, latestVersion: remoteVersion, downloadUrl, localVersion: '0.0.0' }
+        return { hasUpdate: false, latestVersion: remoteVersion, downloadUrl, sha256, localVersion: '0.0.0' }
     }
 
     const pckPath = join(gameDir, 'Mods', 'WsCheat.pck')
     if (!existsSync(pckPath)) {
-        return { hasUpdate: true, latestVersion: remoteVersion, downloadUrl, localVersion: 'not-installed' }
+        return { hasUpdate: true, latestVersion: remoteVersion, downloadUrl, sha256, localVersion: 'not-installed' }
     }
 
     const localRecord = readVersionRecord(gameDir)
     const hasUpdate = localRecord.modVersion !== remoteVersion
-    return { hasUpdate, latestVersion: remoteVersion, downloadUrl, localVersion: localRecord.modVersion }
+    return { hasUpdate, latestVersion: remoteVersion, downloadUrl, sha256, localVersion: localRecord.modVersion }
+}
+
+function sha256FileSync(filePath: string): string {
+    return createHash('sha256').update(readFileSync(filePath)).digest('hex').toUpperCase()
 }
 
 export async function downloadMod(
     gameDir: string,
     downloadUrl: string,
-    mainWindow: BrowserWindow
+    mainWindow: BrowserWindow,
+    expectedSha256?: string
 ): Promise<{ success: boolean; message: string }> {
 
     if (!existsSync(gameDir)) {
@@ -153,6 +218,7 @@ export async function downloadMod(
 
     return new Promise((resolve) => {
         const request = net.request({ method: 'GET', url: downloadUrl })
+        request.on('redirect', () => request.followRedirect())
         let finished = false
         let timeout: NodeJS.Timeout | null = null
         let writer: ReturnType<typeof createWriteStream> | null = null
@@ -231,19 +297,26 @@ export async function downloadMod(
             writer.on('finish', async () => {
                 if (finished) return
                 clearDownloadTimeout()
+                let replacement: FileReplacement | null = null
                 try {
-                    try {
-                        const { renameSync } = await import('fs')
-                        renameSync(tempPath, targetPath)
-                    } catch {
-                        copyFileSync(tempPath, targetPath)
-                        unlinkSync(tempPath)
+                    if (expectedSha256) {
+                        const actualSha256 = sha256FileSync(tempPath)
+                        if (actualSha256 !== expectedSha256.trim().toUpperCase()) {
+                            try { unlinkSync(tempPath) } catch { /* ignore */ }
+                            finish({
+                                success: false,
+                                message: `Mod SHA256 校验失败，期望 ${expectedSha256}，实际 ${actualSha256}`
+                            })
+                            return
+                        }
                     }
 
                     const installedVersion = getHeader(response.headers as ResponseHeaders, 'x-mod-version')
                         ?? new URL(downloadUrl).searchParams.get('v')
                         ?? 'unknown'
+                    replacement = moveFileAtomically(tempPath, targetPath)
                     writeVersionRecord(gameDir, { modVersion: installedVersion })
+                    commitReplacement(replacement)
 
                     if (!mainWindow.isDestroyed()) {
                         mainWindow.webContents.send('mod:downloadProgress', {
@@ -254,7 +327,8 @@ export async function downloadMod(
                     }
                     finish({ success: true, message: `Mod v${installedVersion} installed` })
                 } catch (err) {
-                    try { unlinkSync(tempPath) } catch { /* ignore */ }
+                    if (replacement) rollbackReplacement(replacement)
+                    safeUnlink(tempPath)
                     const msg = err instanceof Error ? err.message : String(err)
                     finish({ success: false, message: `replace failed: ${msg}` })
                 }

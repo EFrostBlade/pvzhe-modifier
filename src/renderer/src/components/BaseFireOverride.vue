@@ -200,6 +200,10 @@ function removeSavedBaseOverrides(name: string, type: string): void {
       <div class="flex-1 min-w-0 overflow-y-auto">
         <div class="flex flex-col gap-3 pb-2">
 
+        <div class="rounded-lg border border-blue-900/60 bg-blue-950/30 px-3 py-2 text-xs text-blue-100">
+          0.25 基础覆盖修改 FireComponent Definition。射速和弹种会同时应用到已验证的当前属性代理；其他 FC、发射和检测属性主要影响之后创建的新植物。
+        </div>
+
         <!-- 目标设置 -->
         <div class="p-3 bg-gray-700/40 rounded-lg flex flex-col gap-2">
           <div class="flex items-center gap-3">

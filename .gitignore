@@ -6,6 +6,8 @@ dist-electron/
 release/
 .vite/
 .cache/
+.cache/dll-patcher/
+.cache/dll-patcher-reference/
 coverage/
 *.tsbuildinfo
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useGameState, type SlotInfo } from '@/composables/useGameState'
+import { rememberVasePreviewOverlayPreference, useGameState, type SlotInfo } from '@/composables/useGameState'
 import { useWebSocket } from '@/composables/useWebSocket'
 import {
   buildQuickActionCommand,
@@ -34,6 +34,7 @@ type ToggleItem = {
   label: string
   key: BooleanStatusKey
   cmd: string
+  experimental?: boolean
 }
 
 const { status, isConnected, connect, sendJSON, setTargetUrl, onMessage } = useWebSocket()
@@ -86,6 +87,7 @@ const toggles: ToggleItem[] = [
   { id: 'cannon_no_cooldown', label: '炮类无冷却', key: 'cannon_no_cooldown', cmd: 'set_cannon_no_cooldown' },
   { id: 'free_seedbank', label: '自由选卡', key: 'free_seedbank', cmd: 'set_free_seedbank' },
   { id: 'fog_vision', label: '浓雾透视', key: 'fog_vision', cmd: 'set_fog_vision' },
+  { id: 'vase_preview_overlay', label: '固定内容花瓶预览', key: 'vase_preview_overlay', cmd: 'set_vase_preview_overlay', experimental: true },
   { id: 'plant_column', label: '竖排种植', key: 'plant_column', cmd: 'set_plant_column' },
   { id: 'no_thunder_flash', label: '屏蔽雷电', key: 'no_thunder_flash', cmd: 'set_no_thunder_flash' }
 ]
@@ -221,11 +223,15 @@ function run(id: string, payload: Record<string, unknown>) {
 }
 
 function toggle(item: ToggleItem) {
-  run(item.id, { cmd: item.cmd, enabled: !Boolean(gameStatus[item.key]) })
+  const enabled = !Boolean(gameStatus[item.key])
+  if (item.id === 'vase_preview_overlay') rememberVasePreviewOverlayPreference(enabled)
+  run(item.id, { cmd: item.cmd, enabled })
 }
 
 function runQuick(action: MobileQuickActionDefinition) {
-  run(action.id, buildQuickActionCommand(action, gameStatus))
+  const payload = buildQuickActionCommand(action, gameStatus)
+  if (payload.cmd === 'set_vase_preview_overlay') rememberVasePreviewOverlayPreference(Boolean(payload.enabled))
+  run(action.id, payload)
 }
 
 function onSharedStorageChanged(event: StorageEvent) {
@@ -315,6 +321,11 @@ function setSlotCooldown(cooldown: number) {
 }
 
 function setSlotCount(count: number) {
+  if (gameStatus.slots.length === 0 || count <= gameStatus.slots.length) {
+    feedback.value = '仅支持扩展现有卡槽'
+    feedbackTone.value = 'error'
+    return
+  }
   run(`slot_count_${count}`, { cmd: 'set_slot_count', count })
 }
 
@@ -362,7 +373,7 @@ function quickActionClass(action: MobileQuickActionDefinition) {
 
 function quickActionState(action: MobileQuickActionDefinition) {
   if (pending[action.id]) return '等待回包'
-  if (action.statusKey) return Boolean(gameStatus[action.statusKey]) ? 'ON' : 'OFF'
+  if (action.statusKey) return `${action.experimental ? 'Experimental · ' : ''}${Boolean(gameStatus[action.statusKey]) ? 'ON' : 'OFF'}`
   return action.category
 }
 
@@ -419,8 +430,9 @@ function step(value: number, delta: number, min: number, max: number) {
           @click="toggle(item)"
         >
           <span>{{ item.label }}</span>
-          <small>{{ pending[item.id] ? '等待回包' : Boolean(gameStatus[item.key]) ? 'ON' : 'OFF' }}</small>
+          <small>{{ item.experimental ? 'Experimental · ' : '' }}{{ pending[item.id] ? '等待回包' : Boolean(gameStatus[item.key]) ? 'ON' : 'OFF' }}</small>
         </button>
+        <button class="overlay-action amber" @click="run('clear_craters', { cmd: 'clear_craters' })">清除弹坑</button>
         <button class="overlay-action slate col-span-2" @click="getStatus">刷新状态</button>
       </div>
 
@@ -472,9 +484,9 @@ function step(value: number, delta: number, min: number, max: number) {
           <button class="overlay-action slate" @click="setSlotCooldown(0.1)">冷却 0.1s</button>
         </div>
         <div class="grid grid-cols-3 gap-1.5">
-          <button class="overlay-action amber" @click="setSlotCount(7)">7 格</button>
-          <button class="overlay-action amber" @click="setSlotCount(10)">10 格</button>
-          <button class="overlay-action amber" @click="setSlotCount(16)">16 格</button>
+          <button class="overlay-action amber" :disabled="gameStatus.slots.length === 0 || gameStatus.slots.length >= 7" @click="setSlotCount(7)">扩至 7 格</button>
+          <button class="overlay-action amber" :disabled="gameStatus.slots.length === 0 || gameStatus.slots.length >= 10" @click="setSlotCount(10)">扩至 10 格</button>
+          <button class="overlay-action amber" :disabled="gameStatus.slots.length === 0 || gameStatus.slots.length >= 16" @click="setSlotCount(16)">扩至 16 格</button>
         </div>
       </div>
 

@@ -10,11 +10,13 @@
  */
 const fs = require('fs')
 const path = require('path')
+const crypto = require('crypto')
 
 if (process.argv.includes('--help') || process.argv.includes('-h')) {
   console.log(`Usage: npm run publish:server-update -- [publicDir]
 
-Copies release/latest.yml, the versioned installer, and its .blockmap to publicDir.
+Copies release/latest.yml, the versioned installer, its .blockmap, WsCheat.pck,
+and the configured DLL patch payload to publicDir.
 If server/config.toml contains [download].public_base_url, installer URLs in
 latest.yml are rewritten to that Caddy download base.
 
@@ -27,6 +29,9 @@ const releaseDir = path.join(root, 'release')
 const publicDir = path.resolve(process.argv[2] || path.join(root, 'server', 'public'))
 const latestPath = path.join(releaseDir, 'latest.yml')
 const configPath = path.join(root, 'server', 'config.toml')
+const modRoot = path.resolve(
+  process.env.PVZHE_WSCHEAT_MOD || path.join(root, '..', 'ws-cheat-mod')
+)
 
 function fail(message) {
   console.error(`[publish-server-update] ${message}`)
@@ -38,6 +43,79 @@ function copyFile(src, dest) {
   fs.mkdirSync(path.dirname(dest), { recursive: true })
   fs.copyFileSync(src, dest)
   console.log(`copied ${path.relative(root, src)} -> ${path.relative(root, dest)}`)
+}
+
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toUpperCase()
+}
+
+function copyVerified(src, dest, expectedHash, label) {
+  if (!fs.existsSync(src)) fail(`missing ${label} source file: ${src}`)
+  const actualHash = sha256File(src)
+  if (expectedHash && actualHash !== expectedHash.trim().toUpperCase()) {
+    fail(`${label} SHA256 mismatch: expected ${expectedHash}, actual ${actualHash}`)
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true })
+  fs.copyFileSync(src, dest)
+  console.log(`copied ${path.relative(root, src)} -> ${path.relative(root, dest)} (${actualHash})`)
+}
+
+function readConfigSectionValue(section, key) {
+  if (!fs.existsSync(configPath)) return ''
+  const lines = fs.readFileSync(configPath, 'utf8').split(/\r?\n/)
+  let currentSection = ''
+  for (const line of lines) {
+    const sectionMatch = /^\s*\[([^\]]+)\]\s*$/.exec(line)
+    if (sectionMatch) {
+      currentSection = sectionMatch[1]
+      continue
+    }
+    if (currentSection !== section) continue
+    const valueMatch = new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`).exec(line)
+    if (valueMatch) return valueMatch[1]
+  }
+  return ''
+}
+
+function resolvePublicPath(url) {
+  if (!url) return ''
+  try {
+    const pathname = new URL(url, 'http://localhost').pathname
+    const marker = '/public/'
+    const markerIndex = pathname.indexOf(marker)
+    if (markerIndex >= 0) return decodeURIComponent(pathname.slice(markerIndex + marker.length))
+    return decodeURIComponent(pathname.replace(/^\/+/, ''))
+  } catch {
+    return ''
+  }
+}
+
+function syncRuntimeArtifacts() {
+  const modSource = process.env.PVZHE_WSCHEAT_PCK || path.join(modRoot, 'WsCheat.pck')
+  const expectedModHash = readConfigSectionValue('mod', 'sha256')
+  const modPublicPath = resolvePublicPath(readConfigSectionValue('mod', 'download_url')) || 'WsCheat.pck'
+  copyVerified(modSource, path.join(publicDir, modPublicPath), expectedModHash, 'WsCheat.pck')
+
+  const payloadUrl = readConfigSectionValue('dll_patch.files.payload_dll', 'url')
+  const payloadPublicPath = resolvePublicPath(payloadUrl)
+  const payloadVersion = readConfigSectionValue('dll_patch', 'version') || 'current'
+  const payloadRelativePath = payloadPublicPath || `dll-patch/${payloadVersion}/WsCheat.Patches.dll`
+  const payloadReleaseVersion = path.basename(path.dirname(payloadRelativePath))
+  const payloadCandidates = [
+    process.env.PVZHE_WSCHEAT_PAYLOAD,
+    path.join(modRoot, 'tools', 'dll_patch_probe', 'releases', payloadReleaseVersion, 'WsCheat.Patches.dll'),
+    path.join(modRoot, 'tools', 'dll_patch_probe', 'releases', payloadVersion, 'WsCheat.Patches.dll'),
+    path.join(modRoot, 'tools', 'dll_patch_probe', 'bin', 'Release', 'net9.0', 'WsCheat.Patches.dll')
+  ].filter(Boolean)
+  const payloadSource = payloadCandidates.find(candidate => fs.existsSync(candidate))
+  const expectedPayloadHash = readConfigSectionValue('dll_patch.files.payload_dll', 'sha256')
+  if (!payloadSource) fail(`missing DLL payload source file (version ${payloadVersion})`)
+  copyVerified(
+    payloadSource,
+    path.join(publicDir, payloadRelativePath),
+    expectedPayloadHash,
+    'WsCheat.Patches.dll'
+  )
 }
 
 function readLatest() {
@@ -108,6 +186,8 @@ const serverLatestText = rewriteLatestForDownloadBase(latestText, urls, download
 fs.mkdirSync(publicDir, { recursive: true })
 fs.writeFileSync(path.join(publicDir, 'latest.yml'), serverLatestText, 'utf8')
 console.log(`wrote ${path.relative(root, path.join(publicDir, 'latest.yml'))}`)
+
+syncRuntimeArtifacts()
 
 for (const url of urls) {
   const fileName = path.basename(decodeURIComponent(url))

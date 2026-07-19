@@ -354,19 +354,6 @@ public class NativeBridge {
 
     private ModPackage resolveLatestModPackage() throws Exception {
         JSONObject update = fetchUpdateInfo();
-        JSONObject bootstrap = update.optJSONObject("bootstrap");
-        if (bootstrap != null) {
-            JSONObject files = bootstrap.optJSONObject("files");
-            JSONObject wsCheatPck = files == null ? null : files.optJSONObject("ws_cheat_pck");
-            if (wsCheatPck != null) {
-                return new ModPackage(
-                        wsCheatPck.optString("url", ""),
-                        wsCheatPck.optString("sha256", ""),
-                        wsCheatPck.optString("version", "")
-                );
-            }
-        }
-
         JSONObject mod = update.optJSONObject("mod");
         if (mod == null) throw new JSONException("响应缺少 mod 字段");
         return new ModPackage(
