@@ -7,13 +7,16 @@ import { ref, computed, watch } from 'vue'
 import SectionCard from './SectionCard.vue'
 import type { FCCheckItem, FCProjectileRef } from '../composables/useGameState'
 import PropertyHint from './PropertyHint.vue'
+import { useIncrementalList } from '../composables/useIncrementalList'
+import IncrementalListFooter from './IncrementalListFooter.vue'
 
 const props = withDefaults(defineProps<{
   checks?: FCCheckItem[]
   knownBullets?: string[]
   disabled?: boolean
   allowRandom?: boolean
-}>(), { checks: () => [], knownBullets: () => [], disabled: false, allowRandom: true })
+  applyLabel?: string
+}>(), { checks: () => [], knownBullets: () => [], disabled: false, allowRandom: true, applyLabel: '应用子弹类型' })
 
 const emit = defineEmits<{
   apply: [params: { bullet?: string; random?: boolean; random_pool?: string[]; check_id: number }]
@@ -34,6 +37,11 @@ const fixedFiltered = computed(() => {
   const q = fixedSearch.value.toLowerCase()
   return (props.knownBullets ?? []).filter(b => !q || b.toLowerCase().includes(q))
 })
+const {
+  items: visibleFixedBullets,
+  total: fixedBulletCount,
+  loadMore: loadMoreFixedBullets
+} = useIncrementalList(fixedFiltered)
 
 function fixedSelect(b: string) {
   fixedValue.value  = b
@@ -55,6 +63,11 @@ const poolFiltered = computed(() => {
     (!q || b.toLowerCase().includes(q)) && !poolItems.value.includes(b)
   )
 })
+const {
+  items: visiblePoolBullets,
+  total: poolBulletCount,
+  loadMore: loadMorePoolBullets
+} = useIncrementalList(poolFiltered)
 
 function poolAdd(b: string)    { if (b && !poolItems.value.includes(b)) poolItems.value.push(b) }
 function poolAddSearch()       { const v = poolSearch.value.trim(); poolAdd(v); poolSearch.value = '' }
@@ -130,20 +143,21 @@ function doApply() {
         <div v-if="fixedOpen" class="border border-gray-600 rounded-lg overflow-hidden bg-gray-800">
           <div class="max-h-52 overflow-y-auto">
             <button
-              v-for="b in fixedFiltered"
+              v-for="b in visibleFixedBullets"
               :key="b"
               @mousedown.prevent="fixedSelect(b)"
               class="w-full text-left px-3 py-1.5 text-xs font-mono hover:bg-gray-700 transition-colors"
               :class="fixedValue === b ? 'bg-yellow-700/30 text-yellow-200' : 'text-gray-300'"
             >{{ b }}</button>
-            <div v-if="!fixedFiltered.length && !(knownBullets ?? []).length"
+            <div v-if="!fixedBulletCount && !(knownBullets ?? []).length"
                  class="px-3 py-2 text-xs text-amber-500 text-center">
               暂无子弹列表，请先查询
             </div>
-            <div v-else-if="!fixedFiltered.length"
+            <div v-else-if="!fixedBulletCount"
                  class="px-3 py-2 text-xs text-gray-500 text-center">
               无匹配 — 输入内容将作为自定义子弹名
             </div>
+            <IncrementalListFooter :shown="visibleFixedBullets.length" :total="fixedBulletCount" @more="loadMoreFixedBullets" />
           </div>
         </div>
         <p v-if="fixedValue && !fixedOpen" class="text-xs text-gray-400">
@@ -181,13 +195,14 @@ function doApply() {
                   class="px-2 py-1.5 text-xs bg-gray-600 hover:bg-gray-500 rounded-lg disabled:opacity-40">清空</button>
         </div>
         <!-- inline 展开列表 -->
-        <div v-if="poolOpen && poolFiltered.length" class="border border-gray-600 rounded-lg overflow-hidden bg-gray-800">
+        <div v-if="poolOpen && poolBulletCount" class="border border-gray-600 rounded-lg overflow-hidden bg-gray-800">
           <div class="max-h-44 overflow-y-auto">
             <button
-              v-for="b in poolFiltered" :key="b"
+              v-for="b in visiblePoolBullets" :key="b"
               @mousedown.prevent="() => { poolAdd(b); poolSearch = '' }"
               class="w-full text-left px-3 py-1.5 text-xs font-mono hover:bg-gray-700 transition-colors text-gray-300"
             >{{ b }}</button>
+            <IncrementalListFooter :shown="visiblePoolBullets.length" :total="poolBulletCount" @more="loadMorePoolBullets" />
           </div>
         </div>
       </template>
@@ -197,7 +212,7 @@ function doApply() {
 
       <button @click="doApply" :disabled="disabled"
               class="self-start px-4 py-1.5 text-sm bg-yellow-600 hover:bg-yellow-500 rounded-lg disabled:opacity-40">
-        应用子弹类型
+        {{ applyLabel }}
       </button>
     </div>
   </SectionCard>

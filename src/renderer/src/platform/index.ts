@@ -23,6 +23,8 @@ export type {
   ApkInstallPermissionStatus,
   AppInfo,
   GamePackageInfo,
+  ModInstallProgress,
+  ModInstallStage,
   ModStatus,
   NativeResult,
   OverlayPermissionStatus,

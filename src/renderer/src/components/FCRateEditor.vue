@@ -11,7 +11,9 @@ const props = withDefaults(defineProps<{
   fireInterval?: number
   fireIntervalBase?: number
   disabled?: boolean
-}>(), { disabled: false })
+  applyLabel?: string
+  resetLabel?: string
+}>(), { disabled: false, applyLabel: '应用', resetLabel: '重置为基准值' })
 
 const emit = defineEmits<{
   apply: [params: { interval?: number; scale?: number }]
@@ -73,8 +75,8 @@ function doApply() {
         />
       </div>
       <div class="flex gap-2">
-        <button @click="doApply" :disabled="disabled" class="px-4 py-1.5 text-sm bg-orange-600 hover:bg-orange-500 rounded-lg disabled:opacity-40">应用</button>
-        <button @click="emit('reset')" :disabled="disabled" class="px-4 py-1.5 text-sm bg-gray-600 hover:bg-gray-500 rounded-lg disabled:opacity-40">重置为基准值</button>
+        <button @click="doApply" :disabled="disabled" class="px-4 py-1.5 text-sm bg-orange-600 hover:bg-orange-500 rounded-lg disabled:opacity-40">{{ applyLabel }}</button>
+        <button @click="emit('reset')" :disabled="disabled" class="px-4 py-1.5 text-sm bg-gray-600 hover:bg-gray-500 rounded-lg disabled:opacity-40">{{ resetLabel }}</button>
       </div>
     </div>
   </SectionCard>

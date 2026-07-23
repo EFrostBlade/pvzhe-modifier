@@ -1,8 +1,6 @@
 package com.pvzher.wscontrol;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
-import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.ViewGroup;
@@ -15,18 +13,23 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
 import androidx.webkit.WebViewAssetLoader;
 
-public class MainActivity extends Activity {
+import org.json.JSONObject;
+
+public class MainActivity extends ComponentActivity {
     private static final String TAG = "WsCheatAndroid";
     private static final String START_URL = "https://appassets.androidplatform.net/assets/web/index.html";
     private WebView webView;
+    private NativeBridge nativeBridge;
 
     @Override
     @SuppressLint("SetJavaScriptEnabled")
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        WebView.setWebContentsDebuggingEnabled(true);
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
 
         webView = new WebView(this);
         webView.setLayoutParams(new ViewGroup.LayoutParams(
@@ -41,9 +44,7 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        }
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
 
         WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
                 .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
@@ -64,11 +65,9 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    Log.e(TAG, "Page load error: " + request.getUrl()
-                            + " code=" + error.getErrorCode()
-                            + " desc=" + error.getDescription());
-                }
+                Log.e(TAG, "Page load error: " + request.getUrl()
+                        + " code=" + error.getErrorCode()
+                        + " desc=" + error.getDescription());
                 super.onReceivedError(view, request, error);
             }
         });
@@ -82,9 +81,42 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        webView.addJavascriptInterface(new NativeBridge(this), "AndroidWsCheat");
+        nativeBridge = new NativeBridge(this, new NativeBridge.ResponseSink() {
+            @Override
+            public void sendResponse(String requestId, String responseJson) {
+                dispatchNativeResponse(requestId, responseJson);
+            }
+
+            @Override
+            public void sendProgress(
+                    String requestId,
+                    String stage,
+                    long completedBytes,
+                    long totalBytes,
+                    String message
+            ) {
+                dispatchNativeProgress(
+                        requestId,
+                        stage,
+                        completedBytes,
+                        totalBytes,
+                        message
+                );
+            }
+        });
+        webView.addJavascriptInterface(nativeBridge, "AndroidWsCheat");
 
         setContentView(webView);
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (webView != null && webView.canGoBack()) {
+                    webView.goBack();
+                } else {
+                    finish();
+                }
+            }
+        });
         Log.i(TAG, "Loading mobile UI");
         webView.loadUrl(START_URL);
     }
@@ -107,12 +139,53 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
+    private void dispatchNativeResponse(String requestId, String responseJson) {
+        dispatchNativeEvent("__wscheatAndroidNativeResponse", requestId, responseJson);
+    }
+
+    private void dispatchNativeProgress(
+            String requestId,
+            String stage,
+            long completedBytes,
+            long totalBytes,
+            String message
+    ) {
+        JSONObject progress = new JSONObject();
+        try {
+            progress.put("stage", stage);
+            progress.put("completedBytes", completedBytes);
+            progress.put("totalBytes", totalBytes);
+            progress.put("message", message);
+        } catch (Exception err) {
+            Log.e(TAG, "Failed to build native progress", err);
             return;
         }
-        super.onBackPressed();
+        dispatchNativeEvent("__wscheatAndroidNativeProgress", requestId, progress.toString());
+    }
+
+    private void dispatchNativeEvent(String functionName, String requestId, String payloadJson) {
+        runOnUiThread(() -> {
+            if (webView == null || isDestroyed()) return;
+            String script = "if(typeof window." + functionName + "==='function')"
+                    + "window." + functionName + "("
+                    + JSONObject.quote(requestId) + "," + JSONObject.quote(payloadJson) + ");";
+            webView.evaluateJavascript(script, null);
+        });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (nativeBridge != null) {
+            nativeBridge.close();
+            nativeBridge = null;
+        }
+        if (webView != null) {
+            webView.removeJavascriptInterface("AndroidWsCheat");
+            webView.loadUrl("about:blank");
+            webView.stopLoading();
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 }

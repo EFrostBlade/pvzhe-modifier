@@ -7,12 +7,16 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
+
+import androidx.core.content.FileProvider;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -29,24 +33,64 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 public class NativeBridge {
+    private static final int STORAGE_PERMISSION_REQUEST_CODE = 19827;
     private static final String MOD_DIR = "PVZHybridR/Mods";
     private static final String MOD_FILE = "WsCheat.pck";
+    private static final String EDITOR_UPDATE_FILE = "WsCheat-Editor-update.apk";
+    private static final String EDITOR_UPDATE_STAGED_FILE = "WsCheat-Editor-update.tmp.apk";
+    private static final String APK_MIME_TYPE = "application/vnd.android.package-archive";
+    private static final long UPDATE_CACHE_MS = 30_000;
     private static final String MOD_GAME_PACKAGE = "fbwsgame.PlantsVsZombies";
     private static final String[] GAME_PACKAGES = new String[] {
             MOD_GAME_PACKAGE
     };
 
     private final Activity activity;
+    private final ResponseSink responseSink;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "WsCheatNativeBridge");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private volatile boolean closed;
+    private JSONObject cachedUpdateInfo;
+    private long cachedUpdateAt;
 
-    NativeBridge(Activity activity) {
+    interface ResponseSink {
+        void sendResponse(String requestId, String responseJson);
+
+        void sendProgress(
+                String requestId,
+                String stage,
+                long completedBytes,
+                long totalBytes,
+                String message
+        );
+    }
+
+    interface ProgressReporter {
+        void report(String stage, long completedBytes, long totalBytes, String message);
+    }
+
+    NativeBridge(Activity activity, ResponseSink responseSink) {
         this.activity = activity;
+        this.responseSink = responseSink;
     }
 
     @JavascriptInterface
     public String invoke(String requestJson) {
+        return invoke(requestJson, null);
+    }
+
+    private String invoke(String requestJson, ProgressReporter progress) {
         String id = "";
         try {
             JSONObject request = new JSONObject(requestJson);
@@ -63,7 +107,10 @@ public class NativeBridge {
                     data = getModStatus();
                     break;
                 case "installOrUpdateMod":
-                    data = installOrUpdateMod();
+                    data = installOrUpdateMod(progress);
+                    break;
+                case "installOrUpdateApp":
+                    data = installOrUpdateApp(progress);
                     break;
                 case "checkStoragePermission":
                     data = checkStoragePermission();
@@ -122,9 +169,64 @@ public class NativeBridge {
         }
     }
 
+    @JavascriptInterface
+    public void invokeAsync(String requestJson) {
+        String requestId = requestId(requestJson);
+        if (closed) return;
+        try {
+            worker.execute(() -> {
+                ProgressReporter progress = (stage, completedBytes, totalBytes, message) -> {
+                    if (!closed) {
+                        responseSink.sendProgress(
+                                requestId,
+                                stage,
+                                completedBytes,
+                                totalBytes,
+                                message
+                        );
+                    }
+                };
+                String responseJson = invoke(requestJson, progress);
+                if (!closed) responseSink.sendResponse(requestId, responseJson);
+            });
+        } catch (RejectedExecutionException ignored) {
+            if (!closed) {
+                responseSink.sendResponse(
+                        requestId,
+                        response(requestId, false, null, "NativeBridge 执行队列不可用")
+                );
+            }
+        }
+    }
+
+    void close() {
+        closed = true;
+        worker.shutdownNow();
+    }
+
+    private String requestId(String requestJson) {
+        try {
+            return new JSONObject(requestJson).optString("id", "");
+        } catch (JSONException ignored) {
+            return "";
+        }
+    }
+
     private JSONObject getAppInfo() throws JSONException {
         JSONObject data = new JSONObject();
         data.put("appVersion", BuildConfig.VERSION_NAME);
+        data.put("appVersionCode", BuildConfig.VERSION_CODE);
+        data.put("latestVersion", "");
+        data.put("latestVersionCode", 0);
+        data.put("needsUpdate", false);
+        try {
+            AndroidEditorPackage latest = resolveLatestAndroidEditorPackage();
+            data.put("latestVersion", latest.version);
+            data.put("latestVersionCode", latest.versionCode);
+            data.put("needsUpdate", latest.versionCode > BuildConfig.VERSION_CODE);
+        } catch (Exception err) {
+            data.put("updateCheckError", err.getMessage() == null ? "更新检查失败" : err.getMessage());
+        }
         return data;
     }
 
@@ -155,8 +257,11 @@ public class NativeBridge {
                     intent = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
                 }
             } else {
-                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                intent.setData(Uri.parse("package:" + activity.getPackageName()));
+                activity.runOnUiThread(() -> activity.requestPermissions(
+                        new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE },
+                        STORAGE_PERMISSION_REQUEST_CODE
+                ));
+                return;
             }
             activity.startActivity(intent);
         });
@@ -181,8 +286,7 @@ public class NativeBridge {
 
     private JSONObject checkOverlayPermission() throws JSONException {
         JSONObject data = new JSONObject();
-        data.put("granted", Build.VERSION.SDK_INT < Build.VERSION_CODES.M
-                || Settings.canDrawOverlays(activity));
+        data.put("granted", Settings.canDrawOverlays(activity));
         data.put("running", OverlayControlService.isRunning());
         return data;
     }
@@ -202,7 +306,6 @@ public class NativeBridge {
     }
 
     private void openOverlayPermissionSettings() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         activity.runOnUiThread(() -> {
             Intent intent = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION);
             intent.setData(Uri.parse("package:" + activity.getPackageName()));
@@ -211,7 +314,7 @@ public class NativeBridge {
     }
 
     private JSONObject startOverlay() throws JSONException {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(activity)) {
+        if (!Settings.canDrawOverlays(activity)) {
             return result(false, "缺少悬浮窗权限", "");
         }
 
@@ -263,11 +366,17 @@ public class NativeBridge {
         return data;
     }
 
-    private JSONObject installOrUpdateMod() throws Exception {
+    private JSONObject installOrUpdateMod(ProgressReporter progress) throws Exception {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
             return result(false, "缺少所有文件访问权限，无法写入 " + getModFile().getAbsolutePath(), "");
         }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
+                && activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            return result(false, "缺少存储权限，无法写入 " + getModFile().getAbsolutePath(), "");
+        }
 
+        reportProgress(progress, "preparing", 0, -1, "正在获取 Mod 更新信息");
         ModPackage mod = resolveLatestModPackage();
         if (mod.url.isEmpty()) {
             return result(false, "服务端未提供 WsCheat.pck 下载地址", "");
@@ -283,26 +392,164 @@ public class NativeBridge {
         }
 
         File temp = new File(dir, MOD_FILE + ".tmp");
-        downloadToFile(mod.url, temp);
-        String tempSha = sha256(temp);
+        try {
+            downloadToFile(mod.url, temp, progress, "WsCheat.pck");
+        } catch (Exception err) {
+            //noinspection ResultOfMethodCallIgnored
+            temp.delete();
+            throw err;
+        }
+        String tempSha = sha256(temp, progress, "WsCheat.pck");
         if (!mod.sha256.equalsIgnoreCase(tempSha)) {
             //noinspection ResultOfMethodCallIgnored
             temp.delete();
             return result(false, "校验失败，已保留旧文件。期望 " + mod.sha256 + "，实际 " + tempSha, tempSha);
         }
 
-        if (target.exists() && !target.delete()) {
+        reportProgress(progress, "installing", temp.length(), temp.length(), "正在替换 Mod 文件");
+        ModFileSwap.Result swap = ModFileSwap.replace(temp, target);
+        if (!swap.success) {
             //noinspection ResultOfMethodCallIgnored
             temp.delete();
-            return result(false, "无法覆盖旧文件: " + target.getAbsolutePath(), tempSha);
-        }
-        if (!temp.renameTo(target)) {
-            //noinspection ResultOfMethodCallIgnored
-            temp.delete();
-            return result(false, "无法写入目标文件: " + target.getAbsolutePath(), tempSha);
+            return result(false, swap.message + ": " + target.getAbsolutePath(), tempSha);
         }
 
+        reportProgress(progress, "complete", target.length(), target.length(), "WsCheat.pck 安装完成");
         return result(true, "WsCheat.pck 已安装到 " + target.getAbsolutePath(), tempSha);
+    }
+
+    private JSONObject installOrUpdateApp(ProgressReporter progress) throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !activity.getPackageManager().canRequestPackageInstalls()) {
+            return result(false, "缺少安装未知应用权限", "");
+        }
+
+        reportProgress(progress, "preparing", 0, -1, "正在获取 Android 修改器更新信息");
+        AndroidEditorPackage latest = resolveLatestAndroidEditorPackage();
+        if (latest.versionCode <= BuildConfig.VERSION_CODE) {
+            return result(false, "当前 Android 修改器已是最新版本", "");
+        }
+        if (latest.url.isEmpty()) {
+            return result(false, "服务端未提供 Android 修改器 APK 下载地址", "");
+        }
+        if (latest.sha256.isEmpty()) {
+            return result(false, "服务端未提供 Android 修改器 APK SHA256，拒绝安装", "");
+        }
+
+        File directory = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (directory == null || (!directory.isDirectory() && !directory.mkdirs())) {
+            return result(false, "无法创建 APK 更新目录", "");
+        }
+
+        File staged = new File(directory, EDITOR_UPDATE_STAGED_FILE);
+        File apk = new File(directory, EDITOR_UPDATE_FILE);
+        try {
+            downloadToFile(latest.url, staged, progress, "Android 修改器 APK");
+        } catch (Exception err) {
+            //noinspection ResultOfMethodCallIgnored
+            staged.delete();
+            throw err;
+        }
+
+        String actualSha = sha256(staged, progress, "Android 修改器 APK");
+        if (!latest.sha256.equalsIgnoreCase(actualSha)) {
+            //noinspection ResultOfMethodCallIgnored
+            staged.delete();
+            return result(
+                    false,
+                    "APK 校验失败。期望 " + latest.sha256 + "，实际 " + actualSha,
+                    actualSha
+            );
+        }
+
+        ApkUpdateVerifier.Result verification = verifyDownloadedApk(staged, latest);
+        if (!verification.success) {
+            //noinspection ResultOfMethodCallIgnored
+            staged.delete();
+            return result(false, "APK 安装前校验失败: " + verification.message, actualSha);
+        }
+
+        if (apk.exists() && !apk.delete()) {
+            //noinspection ResultOfMethodCallIgnored
+            staged.delete();
+            return result(false, "无法清理旧 APK 更新文件", actualSha);
+        }
+        if (!staged.renameTo(apk)) {
+            //noinspection ResultOfMethodCallIgnored
+            staged.delete();
+            return result(false, "无法写入 APK 更新文件", actualSha);
+        }
+
+        reportProgress(progress, "installing", apk.length(), apk.length(), "正在打开系统安装器");
+        Uri apkUri = FileProvider.getUriForFile(
+                activity,
+                BuildConfig.APPLICATION_ID + ".fileprovider",
+                apk
+        );
+        Intent installer = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(apkUri, APK_MIME_TYPE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        installer.setClipData(ClipData.newRawUri("WsCheat Android update", apkUri));
+        if (installer.resolveActivity(activity.getPackageManager()) == null) {
+            return result(false, "系统中没有可用的 APK 安装器", actualSha);
+        }
+        activity.runOnUiThread(() -> activity.startActivity(installer));
+        reportProgress(progress, "complete", apk.length(), apk.length(), "已打开系统安装器");
+        return result(true, "已打开 Android 修改器安装界面", actualSha);
+    }
+
+    @SuppressWarnings("deprecation")
+    private ApkUpdateVerifier.Result verifyDownloadedApk(
+            File apk,
+            AndroidEditorPackage latest
+    ) throws Exception {
+        PackageManager packageManager = activity.getPackageManager();
+        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? PackageManager.GET_SIGNING_CERTIFICATES
+                : PackageManager.GET_SIGNATURES;
+        PackageInfo candidate = packageManager.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+        if (candidate == null) {
+            return ApkUpdateVerifier.Result.failure("无法解析下载的 APK");
+        }
+        PackageInfo installed = packageManager.getPackageInfo(activity.getPackageName(), flags);
+        return ApkUpdateVerifier.verify(
+                BuildConfig.APPLICATION_ID,
+                latest.versionCode,
+                latest.version,
+                signerSha256(installed),
+                candidate.packageName,
+                packageVersionCode(candidate),
+                candidate.versionName,
+                signerSha256(candidate)
+        );
+    }
+
+    @SuppressWarnings("deprecation")
+    private List<String> signerSha256(PackageInfo packageInfo) throws Exception {
+        Signature[] signatures;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            signatures = packageInfo.signingInfo == null
+                    ? null
+                    : packageInfo.signingInfo.getApkContentsSigners();
+        } else {
+            signatures = packageInfo.signatures;
+        }
+
+        List<String> digests = new ArrayList<>();
+        if (signatures == null) return digests;
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        for (Signature signature : signatures) {
+            digests.add(hex(digest.digest(signature.toByteArray())));
+            digest.reset();
+        }
+        return digests;
+    }
+
+    @SuppressWarnings("deprecation")
+    private long packageVersionCode(PackageInfo packageInfo) {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? packageInfo.getLongVersionCode()
+                : packageInfo.versionCode;
     }
 
     private JSONObject launchGame() throws JSONException {
@@ -364,7 +611,23 @@ public class NativeBridge {
         );
     }
 
-    private JSONObject fetchUpdateInfo() throws IOException, JSONException {
+    private AndroidEditorPackage resolveLatestAndroidEditorPackage() throws Exception {
+        JSONObject update = fetchUpdateInfo();
+        JSONObject editor = update.optJSONObject("android_editor");
+        if (editor == null) throw new JSONException("响应缺少 android_editor 字段");
+        return new AndroidEditorPackage(
+                editor.optString("download_url", ""),
+                editor.optString("sha256", ""),
+                editor.optString("version", ""),
+                editor.optInt("version_code", 0)
+        );
+    }
+
+    private synchronized JSONObject fetchUpdateInfo() throws IOException, JSONException {
+        long now = System.currentTimeMillis();
+        if (cachedUpdateInfo != null && now - cachedUpdateAt < UPDATE_CACHE_MS) {
+            return cachedUpdateInfo;
+        }
         URL url = new URL(BuildConfig.UPDATE_SERVER + "/api/check-update");
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setConnectTimeout(8000);
@@ -380,10 +643,17 @@ public class NativeBridge {
         if (code < 200 || code >= 300) {
             throw new IOException("更新服务返回 HTTP " + code + ": " + body);
         }
-        return new JSONObject(body);
+        cachedUpdateInfo = new JSONObject(body);
+        cachedUpdateAt = now;
+        return cachedUpdateInfo;
     }
 
-    private void downloadToFile(String urlText, File output) throws IOException {
+    private void downloadToFile(
+            String urlText,
+            File output,
+            ProgressReporter progress,
+            String label
+    ) throws IOException {
         URL url = new URL(urlText);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setConnectTimeout(10000);
@@ -398,16 +668,34 @@ public class NativeBridge {
             throw new IOException("下载失败 HTTP " + code + ": " + body);
         }
 
+        long totalBytes = contentLength(conn);
+        long completedBytes = 0;
+        long lastProgressAt = 0;
+        reportProgress(progress, "downloading", 0, totalBytes, "正在下载 " + label);
         try (InputStream in = new BufferedInputStream(conn.getInputStream());
              BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(output))) {
             byte[] buffer = new byte[64 * 1024];
             int read;
-            while ((read = in.read(buffer)) >= 0) {
+            while ((read = in.read(buffer)) != -1) {
                 out.write(buffer, 0, read);
+                completedBytes += read;
+                long now = System.nanoTime();
+                if (now - lastProgressAt >= 200_000_000L
+                        || (totalBytes >= 0 && completedBytes >= totalBytes)) {
+                    reportProgress(
+                            progress,
+                            "downloading",
+                            completedBytes,
+                            totalBytes,
+                            "正在下载 " + label
+                    );
+                    lastProgressAt = now;
+                }
             }
         } finally {
             conn.disconnect();
         }
+        reportProgress(progress, "downloading", completedBytes, totalBytes, label + " 下载完成");
     }
 
     private File getModFile() {
@@ -416,19 +704,63 @@ public class NativeBridge {
     }
 
     private String sha256(File file) throws Exception {
+        return sha256(file, null, file.getName());
+    }
+
+    private String sha256(File file, ProgressReporter progress, String label) throws Exception {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        long totalBytes = file.length();
+        long completedBytes = 0;
+        long lastProgressAt = 0;
+        reportProgress(progress, "verifying", 0, totalBytes, "正在校验 " + label);
         try (InputStream in = new BufferedInputStream(new FileInputStream(file))) {
             byte[] buffer = new byte[64 * 1024];
             int read;
-            while ((read = in.read(buffer)) >= 0) {
+            while ((read = in.read(buffer)) != -1) {
                 digest.update(buffer, 0, read);
+                completedBytes += read;
+                long now = System.nanoTime();
+                if (now - lastProgressAt >= 200_000_000L || completedBytes >= totalBytes) {
+                    reportProgress(
+                            progress,
+                            "verifying",
+                            completedBytes,
+                            totalBytes,
+                            "正在校验 " + label
+                    );
+                    lastProgressAt = now;
+                }
             }
         }
+        return hex(digest.digest());
+    }
+
+    private String hex(byte[] bytes) {
         StringBuilder builder = new StringBuilder();
-        for (byte b : digest.digest()) {
-            builder.append(String.format(Locale.US, "%02X", b));
+        for (byte value : bytes) {
+            builder.append(String.format(Locale.US, "%02X", value));
         }
         return builder.toString();
+    }
+
+    private long contentLength(HttpURLConnection connection) {
+        String value = connection.getHeaderField("Content-Length");
+        if (value == null || value.isEmpty()) return -1;
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
+    }
+
+    private void reportProgress(
+            ProgressReporter progress,
+            String stage,
+            long completedBytes,
+            long totalBytes,
+            String message
+    ) {
+        if (progress != null) progress.report(stage, completedBytes, totalBytes, message);
     }
 
     private String readUtf8(InputStream stream) throws IOException {
@@ -473,6 +805,20 @@ public class NativeBridge {
             this.url = url;
             this.sha256 = sha256;
             this.version = version;
+        }
+    }
+
+    private static class AndroidEditorPackage {
+        final String url;
+        final String sha256;
+        final String version;
+        final int versionCode;
+
+        AndroidEditorPackage(String url, String sha256, String version, int versionCode) {
+            this.url = url;
+            this.sha256 = sha256;
+            this.version = version;
+            this.versionCode = versionCode;
         }
     }
 }

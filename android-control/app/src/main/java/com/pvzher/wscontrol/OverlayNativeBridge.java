@@ -41,4 +41,29 @@ public class OverlayNativeBridge {
     public void updateSettings(String size, double opacity) {
         OverlayControlService.saveSettings(service, size, (float) opacity);
     }
+
+    @JavascriptInterface
+    public void setInputFocus(boolean enabled) {
+        mainHandler.post(() -> service.setInputFocusFromWeb(enabled));
+    }
+
+    @JavascriptInterface
+    public void setWindowMode(String mode) {
+        mainHandler.post(() -> service.setWindowModeFromWeb(mode));
+    }
+
+    @JavascriptInterface
+    public String getWindowState() {
+        return service.getWindowStateJson();
+    }
+
+    @JavascriptInterface
+    public void copyText(String text) {
+        mainHandler.post(() -> service.copyTextFromWeb(text));
+    }
+
+    @JavascriptInterface
+    public void shareText(String text) {
+        mainHandler.post(() -> service.shareTextFromWeb(text));
+    }
 }

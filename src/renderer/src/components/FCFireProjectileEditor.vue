@@ -24,7 +24,8 @@ const FP_PROP_DEFS: PropDef[] = [
 const props = withDefaults(defineProps<{
   fireProjectileList?: FCProjectileItem[]
   disabled?: boolean
-}>(), { disabled: false })
+  applyLabel?: string
+}>(), { disabled: false, applyLabel: '应用发射规则' })
 
 const emit = defineEmits<{
   apply: [params: { fp_id: number; props: Record<string, unknown> }]
@@ -123,7 +124,7 @@ function doApply() {
       </div>
 
       <button @click="doApply" :disabled="disabled" class="self-start px-4 py-1.5 text-sm bg-purple-600 hover:bg-purple-500 rounded-lg disabled:opacity-40">
-        应用发射规则
+        {{ applyLabel }}
       </button>
     </div>
   </SectionCard>

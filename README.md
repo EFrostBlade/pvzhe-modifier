@@ -72,6 +72,18 @@ npm run electron:build
 当前正式 PC 版本为 `1.0.9`。安装包内置自包含 DLL patcher，正式 0.25
 游戏 DLL 只在输入 SHA256 匹配服务端 manifest 时才会生成补丁并原子替换。
 
+当前工作树已经支持下载并校验 `WsCheat.GameplayPatchProfile.json`，始终从 hash 匹配的
+原始 DLL 备份生成 native patch。正式战斗验证已通过，但该能力尚未包含在已发布的
+Editor 1.0.9 中；部署 native manifest 前必须构建并发布新的 Editor 版本。
+
+常用验证命令：
+
+```powershell
+npm run typecheck
+npm run test:unit
+npm run test:android-tools
+```
+
 同步自动更新文件到本地服务端目录：
 
 ```powershell

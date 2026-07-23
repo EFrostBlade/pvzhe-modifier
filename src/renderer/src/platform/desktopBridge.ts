@@ -6,6 +6,9 @@ export const desktopBridge: PlatformBridge = {
     const appVersion = window.api ? await window.api.getAppVersion() : 'desktop'
     return { appVersion }
   },
+  async installOrUpdateApp() {
+    return { success: false, message: '桌面端由 Electron 更新器负责应用更新' }
+  },
   async getModStatus() {
     return {
       installed: false,

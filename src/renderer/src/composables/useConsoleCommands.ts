@@ -43,6 +43,29 @@ export interface ConsoleOutputEntry {
     raw?: string
 }
 
+/**
+ * The 0.23/0.24 compatibility path reports low/medium/high while newer
+ * proxy responses use safe/notice/danger/critical. Normalize both forms at
+ * the boundary so dangerous commands cannot bypass the hold confirmation.
+ */
+export function normalizeConsoleDanger(value: unknown): ConsoleDanger {
+    switch (String(value ?? '').trim().toLowerCase()) {
+        case 'safe':
+        case 'low':
+            return 'safe'
+        case 'notice':
+            return 'notice'
+        case 'danger':
+        case 'medium':
+            return 'danger'
+        case 'critical':
+        case 'high':
+            return 'critical'
+        default:
+            return 'critical'
+    }
+}
+
 const commands = ref<ConsoleCommandInfo[]>([])
 const debugOptions = ref<ConsoleDebugOption[]>([])
 const debugMasterEnabled = ref(false)
@@ -91,14 +114,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function extractCommandList(payload: unknown): ConsoleCommandInfo[] {
-    if (Array.isArray(payload)) return payload as ConsoleCommandInfo[]
-    if (!isRecord(payload)) return []
-    for (const key of ['commands', 'data', 'items', 'list']) {
-        const value = payload[key]
-        if (Array.isArray(value)) return value as ConsoleCommandInfo[]
+function normalizeConsoleCommand(command: Record<string, unknown>): ConsoleCommandInfo | null {
+    const name = String(command.name ?? '').trim()
+    if (!name) return null
+    return {
+        name,
+        description: String(command.description ?? ''),
+        usage: String(command.usage ?? `/${name}`),
+        args: (Array.isArray(command.args) ? command.args : []) as ConsoleArgInfo[],
+        danger: normalizeConsoleDanger(command.danger),
+        category: String(command.category ?? 'other'),
     }
-    return []
+}
+
+function extractCommandList(payload: unknown): ConsoleCommandInfo[] {
+    let rawCommands: unknown[]
+    if (Array.isArray(payload)) rawCommands = payload
+    else {
+        if (!isRecord(payload)) return []
+        const nested = ['commands', 'data', 'items', 'list']
+            .map(key => payload[key])
+            .find(value => Array.isArray(value))
+        rawCommands = Array.isArray(nested) ? nested : []
+    }
+
+    return rawCommands
+        .filter(isRecord)
+        .map(normalizeConsoleCommand)
+        .filter((command): command is ConsoleCommandInfo => command !== null)
 }
 
 function extractOutputLines(msg: Record<string, unknown>): unknown[] {

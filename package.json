@@ -7,10 +7,15 @@
     "scripts": {
         "dev": "electron-vite dev",
         "build": "electron-vite build",
-        "typecheck": "vue-tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
+        "typecheck": "vue-tsc --noEmit -p tsconfig.mobile.json && tsc --noEmit -p tsconfig.node.json",
+        "test:unit": "vitest run src/mobile/__tests__",
+        "test:mobile": "playwright test --config playwright.mobile.config.ts",
+        "test:android-tools": "node --test scripts/__tests__/android-update-fixture.test.cjs",
         "prepare:dll-patcher": "node scripts/prepare-dll-patcher.cjs",
         "mobile:build": "vite build --config vite.mobile.config.ts",
         "android:web": "npm run mobile:build",
+        "android:test": "node scripts/build-android.cjs test",
+        "android:lint": "node scripts/build-android.cjs lint",
         "android:debug": "node scripts/build-android.cjs debug",
         "android:release": "node scripts/build-android.cjs release",
         "electron:build": "npm run prepare:dll-patcher && npm run build && electron-builder",
@@ -20,9 +25,11 @@
         "axios": "^1.7.2",
         "electron-updater": "^6.3.4",
         "express": "^4.19.2",
+        "lucide-vue-next": "^0.468.0",
         "vue": "^3.4.21"
     },
     "devDependencies": {
+        "@playwright/test": "^1.61.1",
         "@types/express": "^4.17.21",
         "@types/node": "^20.14.2",
         "@vitejs/plugin-vue": "^5.0.5",
@@ -34,6 +41,7 @@
         "tailwindcss": "^3.4.4",
         "typescript": "^5.4.5",
         "vite": "^5.3.1",
+        "vitest": "^2.1.9",
         "vue-tsc": "^2.0.21"
     }
 }

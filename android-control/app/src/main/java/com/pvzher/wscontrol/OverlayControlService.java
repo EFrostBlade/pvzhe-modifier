@@ -6,6 +6,8 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -20,7 +22,9 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -32,13 +36,20 @@ import android.widget.TextView;
 
 import androidx.webkit.WebViewAssetLoader;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 public class OverlayControlService extends Service {
     private static final String CHANNEL_ID = "wscheat_overlay";
     private static final String PREFS_NAME = "overlay_window";
     private static final String PREF_X = "x";
     private static final String PREF_Y = "y";
+    private static final String PREF_BUBBLE_X = "bubble_x";
+    private static final String PREF_BUBBLE_Y = "bubble_y";
     private static final String PREF_SIZE = "size";
     private static final String PREF_OPACITY = "opacity";
+    private static final String WINDOW_MODE_COMPACT = "compact";
+    private static final String WINDOW_MODE_WORKSPACE = "workspace";
     private static final String ACTION_UPDATE_SETTINGS =
             "com.pvzher.wscontrol.action.UPDATE_OVERLAY_SETTINGS";
     private static final int NOTIFICATION_ID = 19826;
@@ -51,9 +62,22 @@ public class OverlayControlService extends Service {
     private FrameLayout root;
     private LinearLayout panel;
     private TextView bubble;
+    private TextView modeButton;
+    private TextView headerTitle;
     private WebView webView;
-    private int expandedWidth;
-    private int expandedHeight;
+    private int compactWidth;
+    private int compactHeight;
+    private int workspaceWidth;
+    private int workspaceHeight;
+    private String windowMode = WINDOW_MODE_COMPACT;
+    private final OverlayInputFocusState inputFocusState = new OverlayInputFocusState();
+    private Runnable pendingRestoreNotFocusable;
+    private final Runnable restoreNotFocusable = () -> {
+        if (windowManager == null || root == null || windowParams == null
+                || !root.isAttachedToWindow()) return;
+        windowParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        windowManager.updateViewLayout(root, windowParams);
+    };
 
     public static boolean isRunning() {
         return running;
@@ -89,7 +113,7 @@ public class OverlayControlService extends Service {
     public void onCreate() {
         super.onCreate();
         running = true;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+        if (!Settings.canDrawOverlays(this)) {
             stopSelf();
             return;
         }
@@ -116,22 +140,25 @@ public class OverlayControlService extends Service {
     private void showOverlay() {
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         DisplayMetrics metrics = displayMetrics();
-        recalculateExpandedSize(metrics);
+        recalculateWindowSizes(metrics);
 
         int windowType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
         windowParams = new WindowManager.LayoutParams(
-                expandedWidth,
-                expandedHeight,
+                compactWidth,
+                compactHeight,
                 windowType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
         );
+        windowParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED;
         windowParams.gravity = Gravity.TOP | Gravity.START;
-        restorePosition(metrics);
+        restoreCompactPosition(metrics);
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.TRANSPARENT);
@@ -175,19 +202,32 @@ public class OverlayControlService extends Service {
         header.setPadding(dp(12), 0, dp(6), 0);
         header.setBackgroundColor(Color.rgb(17, 24, 39));
 
-        TextView title = new TextView(this);
-        title.setText("WsCheat  ·  拖动此处");
-        title.setTextColor(Color.rgb(226, 232, 240));
-        title.setTextSize(13);
-        header.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        title.setGravity(Gravity.CENTER_VERTICAL);
+        headerTitle = new TextView(this);
+        headerTitle.setText(R.string.overlay_title_compact);
+        headerTitle.setTextColor(Color.rgb(226, 232, 240));
+        headerTitle.setTextSize(13);
+        header.addView(headerTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        headerTitle.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView collapse = headerButton("—");
+        collapse.setContentDescription("收起悬浮窗");
         collapse.setOnClickListener(v -> collapseOverlay());
         header.addView(collapse, new LinearLayout.LayoutParams(dp(42), LinearLayout.LayoutParams.MATCH_PARENT));
 
+        modeButton = headerButton("□");
+        modeButton.setContentDescription("打开工作台");
+        modeButton.setOnClickListener(v -> {
+            if (WINDOW_MODE_WORKSPACE.equals(windowMode)) {
+                requestWebGuard("__wscheatRequestCompact", () -> setWindowModeFromWeb(WINDOW_MODE_COMPACT));
+            } else {
+                setWindowModeFromWeb(WINDOW_MODE_WORKSPACE);
+            }
+        });
+        header.addView(modeButton, new LinearLayout.LayoutParams(dp(42), LinearLayout.LayoutParams.MATCH_PARENT));
+
         TextView close = headerButton("×");
-        close.setOnClickListener(v -> stopSelf());
+        close.setContentDescription("关闭悬浮窗");
+        close.setOnClickListener(v -> requestWebGuard("__wscheatRequestClose", this::stopSelf));
         header.addView(close, new LinearLayout.LayoutParams(dp(42), LinearLayout.LayoutParams.MATCH_PARENT));
         return header;
     }
@@ -222,9 +262,7 @@ public class OverlayControlService extends Service {
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        }
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
 
         WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
                 .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
@@ -234,6 +272,12 @@ public class OverlayControlService extends Service {
             public WebResourceResponse shouldInterceptRequest(WebView webView, WebResourceRequest request) {
                 WebResourceResponse response = assetLoader.shouldInterceptRequest(request.getUrl());
                 return response != null ? response : super.shouldInterceptRequest(webView, request);
+            }
+
+            @Override
+            public void onPageFinished(WebView webView, String url) {
+                super.onPageFinished(webView, url);
+                dispatchWindowModeChanged();
             }
         });
         return view;
@@ -262,14 +306,19 @@ public class OverlayControlService extends Service {
                         int dx = Math.round(event.getRawX() - downRawX);
                         int dy = Math.round(event.getRawY() - downRawY);
                         if (Math.abs(dx) > dp(4) || Math.abs(dy) > dp(4)) moved = true;
+                        if (!expandOnTap && WINDOW_MODE_WORKSPACE.equals(windowMode)) return true;
                         moveOverlay(startX + dx, startY + dy);
                         return true;
                     case MotionEvent.ACTION_UP:
                         if (expandOnTap && !moved) {
                             expandOverlay();
                         } else if (moved) {
-                            if (expandOnTap) snapBubbleToEdge();
-                            savePosition();
+                            if (expandOnTap) {
+                                snapBubbleToEdge();
+                                saveBubblePosition();
+                            } else {
+                                saveCompactPosition();
+                            }
                         }
                         return true;
                     default:
@@ -282,32 +331,83 @@ public class OverlayControlService extends Service {
     private void moveOverlay(int x, int y) {
         if (root == null || windowManager == null) return;
         DisplayMetrics metrics = displayMetrics();
-        windowParams.x = Math.max(0, Math.min(x, metrics.widthPixels - windowParams.width));
-        windowParams.y = Math.max(0, Math.min(y, metrics.heightPixels - windowParams.height));
+        windowParams.x = OverlayWindowGeometry.clampPosition(x, metrics.widthPixels, windowParams.width);
+        windowParams.y = OverlayWindowGeometry.clampPosition(y, metrics.heightPixels, windowParams.height);
         windowManager.updateViewLayout(root, windowParams);
     }
 
     private void collapseOverlay() {
+        if (!isOverlayReady() || panel == null || bubble == null) return;
+        setInputFocusFromWeb(false);
+        if (WINDOW_MODE_COMPACT.equals(windowMode)) saveCompactPosition();
         panel.setVisibility(View.GONE);
         bubble.setVisibility(View.VISIBLE);
         windowParams.width = dp(56);
         windowParams.height = dp(56);
+        restoreBubblePosition(displayMetrics());
         windowManager.updateViewLayout(root, windowParams);
+        dispatchWindowModeChanged();
     }
 
     void collapseFromWeb() {
-        if (panel != null && panel.getVisibility() == View.VISIBLE) {
+        if (isOverlayReady() && panel != null && panel.getVisibility() == View.VISIBLE) {
             collapseOverlay();
         }
+    }
+
+    void setInputFocusFromWeb(boolean enabled) {
+        if (!isOverlayReady()) return;
+        inputFocusState.request(enabled);
+        cancelPendingInputFocusRestore();
+        if (enabled) {
+            int oldFlags = windowParams.flags;
+            windowParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            if (oldFlags != windowParams.flags) {
+                windowManager.updateViewLayout(root, windowParams);
+            }
+            if (webView != null) webView.requestFocus();
+            if (webView != null) {
+                webView.post(() -> {
+                    InputMethodManager input = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (input != null) input.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT);
+                });
+            }
+        } else {
+            if (webView != null) webView.clearFocus();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.view.WindowInsetsController controller = root.getWindowInsetsController();
+                if (controller != null) controller.hide(WindowInsets.Type.ime());
+            }
+            InputMethodManager input = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (input != null) input.hideSoftInputFromWindow(root.getWindowToken(), 0);
+            // Keep the window focusable until the IME finishes hiding so resize insets are cleared.
+            long callbackGeneration = inputFocusState.generation();
+            pendingRestoreNotFocusable = () -> {
+                pendingRestoreNotFocusable = null;
+                if (!inputFocusState.mayRestoreNotFocusable(callbackGeneration)) return;
+                restoreNotFocusable.run();
+            };
+            root.postDelayed(pendingRestoreNotFocusable, 300);
+        }
+    }
+
+    private void cancelPendingInputFocusRestore() {
+        if (root != null && pendingRestoreNotFocusable != null) {
+            root.removeCallbacks(pendingRestoreNotFocusable);
+        }
+        pendingRestoreNotFocusable = null;
+    }
+
+    private boolean isOverlayReady() {
+        return windowManager != null && root != null && windowParams != null
+                && root.isAttachedToWindow();
     }
 
     private void expandOverlay() {
         bubble.setVisibility(View.GONE);
         panel.setVisibility(View.VISIBLE);
-        windowParams.width = expandedWidth;
-        windowParams.height = expandedHeight;
-        moveOverlay(windowParams.x, windowParams.y);
-        savePosition();
+        applyWindowGeometry(displayMetrics());
+        dispatchWindowModeChanged();
     }
 
     private void snapBubbleToEdge() {
@@ -325,48 +425,165 @@ public class OverlayControlService extends Service {
         return metrics;
     }
 
-    private void recalculateExpandedSize(DisplayMetrics metrics) {
+    private void recalculateWindowSizes(DisplayMetrics metrics) {
         String size = getSavedSize(this);
         int widthDp = "compact".equals(size) ? 292 : "large".equals(size) ? 388 : 340;
         int heightDp = "compact".equals(size) ? 360 : "large".equals(size) ? 520 : 430;
-        expandedWidth = Math.max(dp(280), Math.min(dp(widthDp), metrics.widthPixels - dp(24)));
-        expandedHeight = Math.max(dp(280), Math.min(dp(heightDp), metrics.heightPixels - dp(32)));
+        compactWidth = OverlayWindowGeometry.fitDimension(dp(widthDp), metrics.widthPixels, dp(24), dp(280));
+        compactHeight = OverlayWindowGeometry.fitDimension(dp(heightDp), metrics.heightPixels, dp(32), dp(280));
+        workspaceWidth = Math.max(1, metrics.widthPixels - dp(16));
+        workspaceHeight = Math.max(1, metrics.heightPixels - dp(24));
     }
 
     private void applySavedSettings() {
         if (windowManager == null || root == null || windowParams == null) return;
         DisplayMetrics metrics = displayMetrics();
-        recalculateExpandedSize(metrics);
+        recalculateWindowSizes(metrics);
         if (panel != null) {
             panel.setAlpha(getSavedOpacity(this));
-            if (panel.getVisibility() == View.VISIBLE) {
-                windowParams.width = expandedWidth;
-                windowParams.height = expandedHeight;
+            if (panel.getVisibility() == View.VISIBLE && WINDOW_MODE_COMPACT.equals(windowMode)) {
+                windowParams.width = compactWidth;
+                windowParams.height = compactHeight;
+                moveOverlay(windowParams.x, windowParams.y);
             }
         }
-        moveOverlay(windowParams.x, windowParams.y);
+        dispatchWindowModeChanged();
     }
 
     private static boolean isValidSize(String size) {
         return "compact".equals(size) || "normal".equals(size) || "large".equals(size);
     }
 
-    private void restorePosition(DisplayMetrics metrics) {
+    private void restoreCompactPosition(DisplayMetrics metrics) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        int defaultX = Math.max(dp(12), metrics.widthPixels - expandedWidth - dp(12));
+        int defaultX = Math.max(dp(12), metrics.widthPixels - compactWidth - dp(12));
         windowParams.x = prefs.getInt(PREF_X, defaultX);
         windowParams.y = prefs.getInt(PREF_Y, dp(88));
-        windowParams.x = Math.max(0, Math.min(windowParams.x, metrics.widthPixels - windowParams.width));
-        windowParams.y = Math.max(0, Math.min(windowParams.y, metrics.heightPixels - windowParams.height));
+        windowParams.x = OverlayWindowGeometry.clampPosition(windowParams.x, metrics.widthPixels, windowParams.width);
+        windowParams.y = OverlayWindowGeometry.clampPosition(windowParams.y, metrics.heightPixels, windowParams.height);
     }
 
-    private void savePosition() {
-        if (windowParams == null) return;
+    private void restoreBubblePosition(DisplayMetrics metrics) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        int defaultX = Math.max(dp(6), metrics.widthPixels - dp(62));
+        windowParams.x = prefs.getInt(PREF_BUBBLE_X, defaultX);
+        windowParams.y = prefs.getInt(PREF_BUBBLE_Y, dp(88));
+        windowParams.x = OverlayWindowGeometry.clampPosition(windowParams.x, metrics.widthPixels, windowParams.width);
+        windowParams.y = OverlayWindowGeometry.clampPosition(windowParams.y, metrics.heightPixels, windowParams.height);
+    }
+
+    private void saveCompactPosition() {
+        if (windowParams == null || !WINDOW_MODE_COMPACT.equals(windowMode)
+                || panel == null || panel.getVisibility() != View.VISIBLE) return;
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .edit()
                 .putInt(PREF_X, windowParams.x)
                 .putInt(PREF_Y, windowParams.y)
                 .apply();
+    }
+
+    private void saveBubblePosition() {
+        if (windowParams == null) return;
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putInt(PREF_BUBBLE_X, windowParams.x)
+                .putInt(PREF_BUBBLE_Y, windowParams.y)
+                .apply();
+    }
+
+    private void applyWindowGeometry(DisplayMetrics metrics) {
+        if (WINDOW_MODE_WORKSPACE.equals(windowMode)) {
+            windowParams.width = workspaceWidth;
+            windowParams.height = workspaceHeight;
+            windowParams.x = OverlayWindowGeometry.centerPosition(metrics.widthPixels, workspaceWidth);
+            windowParams.y = OverlayWindowGeometry.centerPosition(metrics.heightPixels, workspaceHeight);
+            windowManager.updateViewLayout(root, windowParams);
+            return;
+        }
+
+        windowParams.width = compactWidth;
+        windowParams.height = compactHeight;
+        restoreCompactPosition(metrics);
+        windowManager.updateViewLayout(root, windowParams);
+    }
+
+    void setWindowModeFromWeb(String mode) {
+        if (!isOverlayReady()) return;
+        String safeMode = WINDOW_MODE_WORKSPACE.equals(mode) ? WINDOW_MODE_WORKSPACE : WINDOW_MODE_COMPACT;
+        if (safeMode.equals(windowMode)) {
+            dispatchWindowModeChanged();
+            return;
+        }
+        if (WINDOW_MODE_COMPACT.equals(windowMode)) saveCompactPosition();
+        windowMode = safeMode;
+        updateModeButton();
+        if (panel != null && panel.getVisibility() == View.VISIBLE) {
+            recalculateWindowSizes(displayMetrics());
+            applyWindowGeometry(displayMetrics());
+        }
+        dispatchWindowModeChanged();
+    }
+
+    String getWindowStateJson() {
+        JSONObject data = new JSONObject();
+        try {
+            data.put("mode", windowMode);
+            data.put("collapsed", panel != null && panel.getVisibility() != View.VISIBLE);
+            data.put("size", getSavedSize(this));
+            data.put("opacity", getSavedOpacity(this));
+            if (windowParams != null) {
+                data.put("width", windowParams.width);
+                data.put("height", windowParams.height);
+                data.put("x", windowParams.x);
+                data.put("y", windowParams.y);
+            }
+            return data.toString();
+        } catch (JSONException err) {
+            return "{\"mode\":\"compact\",\"collapsed\":false}";
+        }
+    }
+
+    void copyTextFromWeb(String text) {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("WsCheat", text));
+    }
+
+    void shareTextFromWeb(String text) {
+        Intent share = new Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, text);
+        Intent chooser = Intent.createChooser(share, getString(R.string.share_logs_title));
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(chooser);
+    }
+
+    private void updateModeButton() {
+        if (modeButton == null) return;
+        boolean workspace = WINDOW_MODE_WORKSPACE.equals(windowMode);
+        modeButton.setText(workspace ? "↙" : "□");
+        modeButton.setContentDescription(workspace ? "返回紧凑模式" : "打开工作台");
+        if (headerTitle != null) {
+            headerTitle.setText(workspace ? R.string.overlay_title_workspace : R.string.overlay_title_compact);
+        }
+    }
+
+    private void dispatchWindowModeChanged() {
+        if (webView == null) return;
+        String script = "window.dispatchEvent(new CustomEvent('wscheat:window-mode',{detail:"
+                + getWindowStateJson() + "}));";
+        webView.evaluateJavascript(script, null);
+    }
+
+    private void requestWebGuard(String handlerName, Runnable fallback) {
+        if (webView == null) {
+            fallback.run();
+            return;
+        }
+        String script = "typeof window." + handlerName + " === 'function'"
+                + " && window." + handlerName + "() === true";
+        webView.evaluateJavascript(script, value -> {
+            if (!"true".equals(value)) fallback.run();
+        });
     }
 
     private GradientDrawable roundedBackground(int color, int radius) {
@@ -386,13 +603,17 @@ public class OverlayControlService extends Service {
         super.onConfigurationChanged(newConfig);
         if (windowManager == null || root == null || windowParams == null) return;
         DisplayMetrics metrics = displayMetrics();
-        recalculateExpandedSize(metrics);
+        recalculateWindowSizes(metrics);
         if (panel != null && panel.getVisibility() == View.VISIBLE) {
-            windowParams.width = expandedWidth;
-            windowParams.height = expandedHeight;
+            applyWindowGeometry(metrics);
+            if (WINDOW_MODE_COMPACT.equals(windowMode)) saveCompactPosition();
+        } else {
+            windowParams.width = dp(56);
+            windowParams.height = dp(56);
+            restoreBubblePosition(metrics);
+            windowManager.updateViewLayout(root, windowParams);
         }
-        moveOverlay(windowParams.x, windowParams.y);
-        savePosition();
+        dispatchWindowModeChanged();
     }
 
     private void createNotificationChannel() {
@@ -430,6 +651,8 @@ public class OverlayControlService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        inputFocusState.invalidate();
+        cancelPendingInputFocusRestore();
         if (webView != null) {
             webView.loadUrl("about:blank");
             webView.stopLoading();
@@ -443,6 +666,14 @@ public class OverlayControlService extends Service {
                 // View was already removed.
             }
         }
+        pendingRestoreNotFocusable = null;
+        root = null;
+        panel = null;
+        bubble = null;
+        modeButton = null;
+        headerTitle = null;
+        windowParams = null;
+        windowManager = null;
         super.onDestroy();
     }
 }

@@ -12,7 +12,8 @@ import PropertyHint from './PropertyHint.vue'
 const props = withDefaults(defineProps<{
   checks?: FCCheckItem[]
   disabled?: boolean
-}>(), { disabled: false })
+  applyLabel?: string
+}>(), { disabled: false, applyLabel: '应用检测规则' })
 
 const emit = defineEmits<{
   apply: [params: { check_id: number; props: Record<string, unknown> }]
@@ -112,7 +113,7 @@ function doApply() {
       </div>
 
       <button @click="doApply" :disabled="disabled" class="self-start px-4 py-1.5 text-sm bg-teal-600 hover:bg-teal-500 rounded-lg disabled:opacity-40">
-        应用检测规则
+        {{ applyLabel }}
       </button>
     </div>
   </SectionCard>

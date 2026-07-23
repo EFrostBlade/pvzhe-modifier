@@ -14,6 +14,13 @@ export interface CardInfo {
     cost: number
 }
 
+export interface CardCatalogState {
+    ready: boolean
+    waiting: boolean
+    error: string
+    loadState: Record<string, unknown>
+}
+
 export interface SlotInfo {
     slot: number
     name: string
@@ -297,11 +304,18 @@ export interface ConfigFCItem {
     display: string
     fc_count?: number
     fire_components?: FireComponentData[]
+    [key: string]: unknown
 }
 
 // ─── 模块级全局单例 ──────────────────────────────────────────────────────────
 const plants = ref<CardInfo[]>([])
 const zombies = ref<CardInfo[]>([])
+const cardCatalogState = reactive<CardCatalogState>({
+    ready: false,
+    waiting: false,
+    error: '',
+    loadState: {},
+})
 const gameStatus = reactive<GameStatus>({
     in_battle: false,
     sun: 0,
@@ -419,9 +433,34 @@ function normalizeCardList(payload: unknown, keys: string[]): CardInfo[] {
     }).filter(item => item.name.length > 0)
 }
 
+function applyCardCatalogPayload(payload: unknown, catalogReady?: boolean): void {
+    const incomingPlants = normalizeCardList(payload, ['plants'])
+    const incomingZombies = normalizeCardList(payload, ['zombies'])
+
+    // Startup responses may legitimately contain empty arrays while ResourceManager is
+    // still loading. Keep an already cached catalog until a ready snapshot replaces it.
+    if (incomingPlants.length > 0 || catalogReady === true) plants.value = incomingPlants
+    if (incomingZombies.length > 0 || catalogReady === true) zombies.value = incomingZombies
+
+    if (catalogReady !== undefined) {
+        cardCatalogState.ready = catalogReady
+        cardCatalogState.waiting = !catalogReady
+        if (catalogReady) cardCatalogState.error = ''
+    } else if (incomingPlants.length > 0 && incomingZombies.length > 0) {
+        cardCatalogState.ready = true
+        cardCatalogState.waiting = false
+        cardCatalogState.error = ''
+    }
+
+    if (isRecord(payload)) {
+        const rawLoadState = payload.catalog_load_state ?? payload.load_state
+        if (isRecord(rawLoadState)) cardCatalogState.loadState = { ...rawLoadState }
+    }
+}
+
 function normalizePacketConfigList<T extends Record<string, unknown>>(payload: unknown, keys: string[]): T[] {
     return extractArray(payload, keys).map(item => {
-        const source = isRecord(item) ? { ...item } : { packetName: String(item) }
+        const source: Record<string, unknown> = isRecord(item) ? { ...item } : { packetName: String(item) }
         if (source.packetName === undefined) source.packetName = source.name ?? source.saveKey ?? source.configName ?? ''
         if (source.display === undefined) source.display = source.displayName ?? source.nameCn ?? ''
         return source as T
@@ -430,7 +469,7 @@ function normalizePacketConfigList<T extends Record<string, unknown>>(payload: u
 
 function normalizeProjectileConfigList(payload: unknown): ConfigProjectileItem[] {
     return extractArray(payload, ['projectiles']).map(item => {
-        const source = isRecord(item) ? { ...item } : { name: String(item) }
+        const source: Record<string, unknown> = isRecord(item) ? { ...item } : { name: String(item) }
         if (source.name === undefined) source.name = source.packetName ?? source.saveKey ?? ''
         return source as ConfigProjectileItem
     }).filter(item => String(item.name ?? '').length > 0)
@@ -469,12 +508,44 @@ export function useGameState() {
 
             // ── connected 事件：获取植物/僵尸列表 ─────────────────────────────
             if (msg.event === 'connected') {
-                const d = msg.data as Record<string, unknown>
-                const incomingPlants = normalizeCardList(d, ['plants'])
-                const incomingZombies = normalizeCardList(d, ['zombies'])
-                if (incomingPlants.length > 0) plants.value = incomingPlants
-                if (incomingZombies.length > 0) zombies.value = incomingZombies
+                const d = isRecord(msg.data) ? msg.data : {}
+                const catalogReady = typeof d.catalog_ready === 'boolean'
+                    ? d.catalog_ready
+                    : undefined
+                applyCardCatalogPayload(d, catalogReady)
                 return
+            }
+
+            if (msg.event === 'catalog_status') {
+                const d = isRecord(msg.data) ? msg.data : {}
+                const catalogReady = d.catalog_ready === true
+                applyCardCatalogPayload(d, catalogReady)
+                if (d.timeout === true) {
+                    cardCatalogState.waiting = false
+                    cardCatalogState.error = '游戏卡牌资源尚未加载完成'
+                }
+                return
+            }
+
+            // Older Mod builds did not consistently include status on catalog query
+            // responses. Parse these replies independently from generic command status.
+            if (msg.cmd === 'query_plants' && msg.data !== undefined) {
+                const incoming = normalizeCardList(msg.data, ['plants'])
+                if (incoming.length > 0) plants.value = incoming
+                if (plants.value.length > 0 && zombies.value.length > 0) {
+                    cardCatalogState.ready = true
+                    cardCatalogState.waiting = false
+                    cardCatalogState.error = ''
+                }
+            }
+            if (msg.cmd === 'query_zombies' && msg.data !== undefined) {
+                const incoming = normalizeCardList(msg.data, ['zombies'])
+                if (incoming.length > 0) zombies.value = incoming
+                if (plants.value.length > 0 && zombies.value.length > 0) {
+                    cardCatalogState.ready = true
+                    cardCatalogState.waiting = false
+                    cardCatalogState.error = ''
+                }
             }
 
             // ── 命令响应 ──────────────────────────────────────────────────────
@@ -493,17 +564,9 @@ export function useGameState() {
                     if (typeof d.value === 'number') gameStatus.crystal = d.value
                 }
 
-                // query 响应：更新列表
-                if (msg.cmd === 'query_plants' && msg.data) {
-                    plants.value = normalizeCardList(msg.data, ['plants'])
-                }
-
                 if (msg.cmd === 'set_vase_preview_overlay' && msg.status === 'ok' && msg.data) {
                     const d = msg.data as { enabled?: boolean }
                     if (typeof d.enabled === 'boolean') gameStatus.vase_preview_overlay = d.enabled
-                }
-                if (msg.cmd === 'query_zombies' && msg.data) {
-                    zombies.value = normalizeCardList(msg.data, ['zombies'])
                 }
 
                 // 场上实体查询响应
@@ -654,8 +717,20 @@ export function useGameState() {
 
     // ─── 查询 ────────────────────────────────────────────────────────────────
     function getStatus() { cmd({ cmd: 'get_status' }) }
-    function queryPlants() { cmd({ cmd: 'query_plants' }) }
-    function queryZombies() { cmd({ cmd: 'query_zombies' }) }
+    function queryPlants() {
+        if (plants.value.length === 0) cardCatalogState.waiting = true
+        cmd({ cmd: 'query_plants' })
+    }
+    function queryZombies() {
+        if (zombies.value.length === 0) cardCatalogState.waiting = true
+        cmd({ cmd: 'query_zombies' })
+    }
+    function hydrateCardCatalog(cachedPlants: unknown, cachedZombies: unknown) {
+        const incomingPlants = normalizeCardList(cachedPlants, ['plants'])
+        const incomingZombies = normalizeCardList(cachedZombies, ['zombies'])
+        if (plants.value.length === 0 && incomingPlants.length > 0) plants.value = incomingPlants
+        if (zombies.value.length === 0 && incomingZombies.length > 0) zombies.value = incomingZombies
+    }
 
     // ─── 场上实体查询 ────────────────────────────────────────────────────────
     function queryPlantsField(filter?: EntityFilter) {
@@ -674,21 +749,21 @@ export function useGameState() {
         if (full) { o.full = true; _configPlantsMode = 'full' }
         else if (filter && Object.keys(filter).length > 0) { o.filter = filter; _configPlantsMode = 'detail' }
         else { _configPlantsMode = 'list' }
-        cmd(o)
+        return cmd(o)
     }
     function queryConfigZombies(filter?: EntityFilter, full?: boolean) {
         const o: Record<string, unknown> = { cmd: 'query_config_zombies' }
         if (full) { o.full = true; _configZombiesMode = 'full' }
         else if (filter && Object.keys(filter).length > 0) { o.filter = filter; _configZombiesMode = 'detail' }
         else { _configZombiesMode = 'list' }
-        cmd(o)
+        return cmd(o)
     }
     function queryConfigProjectiles(filter?: EntityFilter, full?: boolean) {
         const o: Record<string, unknown> = { cmd: 'query_config_projectiles' }
         if (full) { o.full = true; _configProjectilesMode = 'full' }
         else if (filter && Object.keys(filter).length > 0) { o.filter = filter; _configProjectilesMode = 'detail' }
         else { _configProjectilesMode = 'list' }
-        cmd(o)
+        return cmd(o)
     }
     function modifyConfigPlants(props: Record<string, unknown>, filter?: EntityFilter) {
         const o: Record<string, unknown> = { cmd: 'modify_config_plants', props }
@@ -710,46 +785,48 @@ export function useGameState() {
     function queryFireComponents(filter?: EntityFilter) {
         const o: Record<string, unknown> = { cmd: 'query_fire_components' }
         if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
+        return cmd(o)
     }
     function queryConfigFireComponents(filter?: EntityFilter, full?: boolean) {
         const o: Record<string, unknown> = { cmd: 'query_config_fire_components' }
         if (full) { o.full = true; _configFCMode = 'full' }
         else if (filter && Object.keys(filter).length > 0) { o.filter = filter; _configFCMode = 'detail' }
         else { _configFCMode = 'list' }
-        cmd(o)
+        return cmd(o)
     }
     function setFireRate(params: Record<string, unknown>, filter?: EntityFilter) {
         const o: Record<string, unknown> = { cmd: 'set_fire_rate', params }
         if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
+        return cmd(o)
     }
     function resetFireRate(filter?: EntityFilter) {
         const o: Record<string, unknown> = { cmd: 'reset_fire_rate' }
         if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
+        return cmd(o)
     }
     function setBulletType(params: Record<string, unknown>, filter?: EntityFilter) {
         const o: Record<string, unknown> = { cmd: 'set_bullet_type', params }
         if (filter && Object.keys(filter).length > 0) o.filter = filter
-        cmd(o)
+        return cmd(o)
     }
-    function setBaseFireRate(params: Record<string, unknown>) { cmd({ cmd: 'set_base_fire_rate', params }) }
-    function setBaseBulletType(params: Record<string, unknown>) { cmd({ cmd: 'set_base_bullet_type', params }) }
-    function setBaseFireProps(params: Record<string, unknown>) { cmd({ cmd: 'set_base_fire_props', params }) }
-    function setBaseFireProjectileProps(params: Record<string, unknown>) { cmd({ cmd: 'set_base_fire_projectile_props', params }) }
-    function setBaseCheckProps(params: Record<string, unknown>) { cmd({ cmd: 'set_base_check_props', params }) }
+    function setBaseFireRate(params: Record<string, unknown>) { return cmd({ cmd: 'set_base_fire_rate', params }) }
+    function setBaseBulletType(params: Record<string, unknown>) { return cmd({ cmd: 'set_base_bullet_type', params }) }
+    function setBaseFireProps(params: Record<string, unknown>) { return cmd({ cmd: 'set_base_fire_props', params }) }
+    function setBaseFireProjectileProps(params: Record<string, unknown>) { return cmd({ cmd: 'set_base_fire_projectile_props', params }) }
+    function setBaseCheckProps(params: Record<string, unknown>) { return cmd({ cmd: 'set_base_check_props', params }) }
+    function setBaseProfile(params: Record<string, unknown>) { return cmd({ cmd: 'set_base_profile', params }) }
     function clearBaseOverrides(params?: Record<string, unknown>) {
         const o: Record<string, unknown> = { cmd: 'clear_base_overrides' }
         if (params && Object.keys(params).length > 0) o.params = params
-        cmd(o)
+        return cmd(o)
     }
-    function queryBaseOverrides() { cmd({ cmd: 'query_base_overrides' }) }
+    function queryBaseOverrides() { return cmd({ cmd: 'query_base_overrides' }) }
 
     return {
         // 状态
         plants,
         zombies,
+        cardCatalogState,
         gameStatus,
         isConnected,
         lastMessage,
@@ -777,7 +854,7 @@ export function useGameState() {
         // 卡槽
         setSlot, setPacketCost, setPacketCooldown, setSlotCount,
         // 查询
-        getStatus, queryPlants, queryZombies,
+        getStatus, queryPlants, queryZombies, hydrateCardCatalog,
         // 场上实体只读查询
         queryPlantsField, queryZombiesField,
         // 基础配置查询/修改
@@ -788,7 +865,7 @@ export function useGameState() {
         queryFireComponents, queryConfigFireComponents,
         setFireRate, resetFireRate, setBulletType,
         setBaseFireRate, setBaseBulletType, setBaseFireProps,
-        setBaseFireProjectileProps, setBaseCheckProps,
+        setBaseFireProjectileProps, setBaseCheckProps, setBaseProfile,
         clearBaseOverrides, queryBaseOverrides,
         // 通用命令
         cmd

@@ -2,6 +2,11 @@ export type PlatformKind = 'desktop' | 'android' | 'web'
 
 export interface AppInfo {
   appVersion: string
+  appVersionCode?: number
+  latestVersion?: string
+  latestVersionCode?: number
+  needsUpdate?: boolean
+  updateCheckError?: string
   modVersion?: string
 }
 
@@ -20,6 +25,15 @@ export interface NativeResult {
   success: boolean
   message: string
   sha256?: string
+}
+
+export type ModInstallStage = 'preparing' | 'downloading' | 'verifying' | 'installing' | 'complete'
+
+export interface ModInstallProgress {
+  stage: ModInstallStage
+  completedBytes: number
+  totalBytes: number
+  message: string
 }
 
 export interface StoragePermissionStatus {
@@ -51,8 +65,9 @@ export interface PlatformBridge {
   platform: PlatformKind
 
   getAppInfo(): Promise<AppInfo>
+  installOrUpdateApp(onProgress?: (progress: ModInstallProgress) => void): Promise<NativeResult>
   getModStatus(): Promise<ModStatus>
-  installOrUpdateMod(): Promise<NativeResult>
+  installOrUpdateMod(onProgress?: (progress: ModInstallProgress) => void): Promise<NativeResult>
 
   checkStoragePermission(): Promise<StoragePermissionStatus>
   openStoragePermissionSettings(): Promise<void>

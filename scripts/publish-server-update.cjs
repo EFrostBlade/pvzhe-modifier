@@ -16,7 +16,7 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
   console.log(`Usage: npm run publish:server-update -- [publicDir]
 
 Copies release/latest.yml, the versioned installer, its .blockmap, WsCheat.pck,
-and the configured DLL patch payload to publicDir.
+  the configured DLL patch payload, and its gameplay profile to publicDir.
 If server/config.toml contains [download].public_base_url, installer URLs in
 latest.yml are rewritten to that Caddy download base.
 
@@ -115,6 +115,22 @@ function syncRuntimeArtifacts() {
     path.join(publicDir, payloadRelativePath),
     expectedPayloadHash,
     'WsCheat.Patches.dll'
+  )
+
+  const profileUrl = readConfigSectionValue('dll_patch.files.patch_profile', 'url')
+  const profilePublicPath = resolvePublicPath(profileUrl) || `dll-patch/${payloadVersion}/WsCheat.GameplayPatchProfile.json`
+  const profileSource = process.env.PVZHE_WSCHEAT_PATCH_PROFILE || path.join(
+    modRoot,
+    'tools',
+    'dll_patch_probe',
+    'profiles',
+    '0.25.0.json'
+  )
+  copyVerified(
+    profileSource,
+    path.join(publicDir, profilePublicPath),
+    readConfigSectionValue('dll_patch.files.patch_profile', 'sha256'),
+    'WsCheat.GameplayPatchProfile.json'
   )
 }
 

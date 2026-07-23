@@ -125,6 +125,7 @@ interface DllPatchManifest {
     module_init: boolean
     files: {
         payload_dll: ArtifactInfo
+        patch_profile: ArtifactInfo
     }
 }
 
@@ -506,6 +507,7 @@ function runDllPatcher(
     inputPath: string,
     outputPath: string,
     payloadPath: string,
+    profilePath: string,
     manifest: DllPatchManifest,
     mainWindow: BrowserWindow
 ): Promise<void> {
@@ -515,6 +517,7 @@ function runDllPatcher(
         outputPath,
         payloadPath,
         '--reference', tools.referencePath,
+        '--profile', profilePath,
         '--entry-type', manifest.entry_type,
         '--entry-method', manifest.entry_method,
         '--payload-relative', manifest.payload_relative_path
@@ -576,6 +579,10 @@ async function fetchRuntimeManifest(): Promise<RuntimeManifest> {
     requireHash(patch.target_dll_sha256, '目标 DLL SHA256')
     requireHash(patch.patched_dll_sha256, 'patched DLL SHA256')
     requireHash(patch.files?.payload_dll?.sha256, 'payload DLL SHA256')
+    requireHash(patch.files?.patch_profile?.sha256, 'patch profile SHA256')
+    if (!patch.files?.payload_dll?.url || !patch.files?.patch_profile?.url) {
+        throw new Error('DLL patch 文件 manifest 不完整')
+    }
     requireHash(response.mod?.sha256, 'WsCheat.pck SHA256')
     if (!response.mod.download_url || !response.mod.version) {
         throw new Error('服务端 Mod manifest 不完整')
@@ -816,6 +823,13 @@ export async function ensureDllPatch(
             mainWindow,
             'payload'
         )
+        const profileCachePath = await ensureCachedFile(
+            runtime.patch.files.patch_profile,
+            'WsCheat.GameplayPatchProfile.json',
+            cacheDir,
+            mainWindow,
+            'profile'
+        )
         const modCachePath = await ensureCachedFile(
             { url: runtime.mod.download_url, sha256: runtime.mod.sha256, version: runtime.mod.version },
             'WsCheat.pck',
@@ -827,31 +841,29 @@ export async function ensureDllPatch(
         let patched = false
         const patchedHash = normalizeHash(runtime.patch.patched_dll_sha256)
         if (probe.currentHash !== patchedHash) {
-            let patchInput = probe.dllPath
-            if (probe.status === 'repairable') {
-                const originalBackup = await hasValidBackup(probe.dllPath, runtime.patch.target_dll_sha256)
-                if (!originalBackup) throw new Error('无法修复旧 DLL patch：缺少原始 DLL 备份')
-                patchInput = originalBackup
+            const targetHash = normalizeHash(runtime.patch.target_dll_sha256)
+            let originalBackup = await hasValidBackup(probe.dllPath, targetHash)
+            if (!originalBackup && probe.currentHash === targetHash) {
+                sendProgress(mainWindow, { phase: 'backup', percent: 0, message: '正在备份原始 DLL' })
+                originalBackup = createDllBackup(probe.dllPath, probe.currentHash)
+                if (await sha256File(originalBackup) !== targetHash) {
+                    safeUnlink(originalBackup)
+                    throw new Error('原始 DLL 备份校验失败')
+                }
+                sendProgress(mainWindow, { phase: 'backup', percent: 100, message: '原始 DLL 已备份' })
             }
+            if (!originalBackup) throw new Error('无法执行 DLL patch：缺少 hash 匹配的原始 DLL 备份')
+            backupPath = originalBackup
 
             const outputPath = `${probe.dllPath}.${uniqueStamp()}.patched.tmp`
             safeUnlink(outputPath)
-            await runDllPatcher(patchInput, outputPath, payloadCachePath, runtime.patch, mainWindow)
+            await runDllPatcher(originalBackup, outputPath, payloadCachePath, profileCachePath, runtime.patch, mainWindow)
             const expectedPatchedHash = requireHash(runtime.patch.patched_dll_sha256, 'patched DLL SHA256')
             const actualPatchedHash = await sha256File(outputPath)
             if (actualPatchedHash !== expectedPatchedHash) {
                 safeUnlink(outputPath)
                 throw new Error(`patched DLL hash 校验失败: ${actualPatchedHash}`)
             }
-
-            sendProgress(mainWindow, { phase: 'backup', percent: 0, message: '正在备份原始 DLL' })
-            backupPath = createDllBackup(probe.dllPath, probe.currentHash)
-            if (await sha256File(backupPath) !== probe.currentHash) {
-                safeUnlink(backupPath)
-                safeUnlink(outputPath)
-                throw new Error('原始 DLL 备份校验失败')
-            }
-            sendProgress(mainWindow, { phase: 'backup', percent: 100, message: '原始 DLL 已备份' })
 
             const dllReplacement = await replaceFileAtomically(
                 outputPath,

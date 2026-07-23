@@ -43,7 +43,8 @@ const PROP_DEFS: PropDef[] = [
 const props = withDefaults(defineProps<{
   fcData?: Partial<FireComponentData>
   disabled?: boolean
-}>(), { disabled: false })
+  applyLabel?: string
+}>(), { disabled: false, applyLabel: '应用属性' })
 
 const emit = defineEmits<{
   apply: [props: Record<string, unknown>]
@@ -101,7 +102,7 @@ function doApply() {
         </div>
       </div>
       <button @click="doApply" :disabled="disabled" class="self-start px-4 py-1.5 text-sm bg-blue-600 hover:bg-blue-500 rounded-lg disabled:opacity-40">
-        应用属性
+        {{ applyLabel }}
       </button>
     </div>
   </SectionCard>

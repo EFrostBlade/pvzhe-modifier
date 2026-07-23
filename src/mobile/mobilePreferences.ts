@@ -1,4 +1,4 @@
-import type { GameStatus } from '@/composables/useGameState'
+import type { CardInfo, GameStatus } from '@/composables/useGameState'
 
 export type QuickActionTone = 'normal' | 'good' | 'warn' | 'danger'
 export type QuickActionCategory = '资源' | '战斗' | '特殊'
@@ -24,8 +24,15 @@ export interface RecentCard {
   usedAt: number
 }
 
+export interface CachedCardCatalog {
+  plants: CardInfo[]
+  zombies: CardInfo[]
+  savedAt: number
+}
+
 export const QUICK_ACTIONS_STORAGE_KEY = 'pvzhe.mobile.quickActions'
 export const RECENT_CARDS_STORAGE_KEY = 'pvzhe.mobile.recentCards'
+export const CARD_CATALOG_STORAGE_KEY = 'pvzhe.mobile.cardCatalog.v1'
 
 export const mobileQuickActionCatalog: MobileQuickActionDefinition[] = [
   { id: 'sun_50', label: '+50 阳光', category: '资源', tone: 'normal', cmd: 'add_sun', payload: { value: 50 } },
@@ -66,10 +73,16 @@ const quickActionMap = new Map(mobileQuickActionCatalog.map(action => [action.id
 
 export function loadQuickActionIds(): string[] {
   try {
-    const parsed = JSON.parse(localStorage.getItem(QUICK_ACTIONS_STORAGE_KEY) || '[]') as unknown
-    if (!Array.isArray(parsed)) return [...defaultQuickActionIds]
-    const valid = uniqueStrings(parsed).filter(id => quickActionMap.has(id)).slice(0, 12)
-    return valid.length > 0 ? valid : [...defaultQuickActionIds]
+    const stored = localStorage.getItem(QUICK_ACTIONS_STORAGE_KEY)
+    if (stored === null) return [...defaultQuickActionIds]
+    const parsed = JSON.parse(stored) as unknown
+    const result = Array.isArray(parsed)
+      ? uniqueStrings(parsed).filter(id => quickActionMap.has(id)).slice(0, 12)
+      : [...defaultQuickActionIds]
+    if (!Array.isArray(parsed) || JSON.stringify(parsed) !== JSON.stringify(result)) {
+      localStorage.setItem(QUICK_ACTIONS_STORAGE_KEY, JSON.stringify(result))
+    }
+    return result
   } catch {
     return [...defaultQuickActionIds]
   }
@@ -77,9 +90,8 @@ export function loadQuickActionIds(): string[] {
 
 export function saveQuickActionIds(ids: string[]): string[] {
   const valid = uniqueStrings(ids).filter(id => quickActionMap.has(id)).slice(0, 12)
-  const result = valid.length > 0 ? valid : [...defaultQuickActionIds]
-  localStorage.setItem(QUICK_ACTIONS_STORAGE_KEY, JSON.stringify(result))
-  return result
+  localStorage.setItem(QUICK_ACTIONS_STORAGE_KEY, JSON.stringify(valid))
+  return valid
 }
 
 export function resolveQuickActions(ids: string[]): MobileQuickActionDefinition[] {
@@ -109,6 +121,36 @@ export function rememberRecentCard(card: Omit<RecentCard, 'usedAt'>): RecentCard
   return result
 }
 
+export function loadCardCatalog(): CachedCardCatalog {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CARD_CATALOG_STORAGE_KEY) || '{}') as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { plants: [], zombies: [], savedAt: 0 }
+    }
+    const value = parsed as Record<string, unknown>
+    return {
+      plants: normalizeCardCatalogList(value.plants),
+      zombies: normalizeCardCatalogList(value.zombies),
+      savedAt: typeof value.savedAt === 'number' ? value.savedAt : 0
+    }
+  } catch {
+    return { plants: [], zombies: [], savedAt: 0 }
+  }
+}
+
+export function saveCardCatalog(plants: CardInfo[], zombies: CardInfo[]): CachedCardCatalog {
+  const current = loadCardCatalog()
+  const result: CachedCardCatalog = {
+    plants: plants.length > 0 ? normalizeCardCatalogList(plants) : current.plants,
+    zombies: zombies.length > 0 ? normalizeCardCatalogList(zombies) : current.zombies,
+    savedAt: Date.now()
+  }
+  if (result.plants.length > 0 || result.zombies.length > 0) {
+    try { localStorage.setItem(CARD_CATALOG_STORAGE_KEY, JSON.stringify(result)) } catch { /* keep live catalog usable */ }
+  }
+  return result
+}
+
 function uniqueStrings(values: unknown[]) {
   const seen = new Set<string>()
   const result: string[] = []
@@ -131,4 +173,23 @@ function normalizeRecentCard(value: unknown): RecentCard | null {
     display: typeof item.display === 'string' ? item.display : item.name,
     usedAt: typeof item.usedAt === 'number' ? item.usedAt : 0
   }
+}
+
+function normalizeCardCatalogList(value: unknown): CardInfo[] {
+  if (!Array.isArray(value)) return []
+  const result: CardInfo[] = []
+  const names = new Set<string>()
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const item = raw as Record<string, unknown>
+    const name = typeof item.name === 'string' ? item.name : ''
+    if (!name || names.has(name)) continue
+    names.add(name)
+    result.push({
+      name,
+      display: typeof item.display === 'string' ? item.display : '',
+      cost: Number.isFinite(Number(item.cost)) ? Number(item.cost) : 0
+    })
+  }
+  return result
 }

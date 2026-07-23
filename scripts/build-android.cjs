@@ -7,10 +7,59 @@ const root = path.resolve(__dirname, '..')
 const androidProject = path.join(root, 'android-control')
 const variant = (process.argv[2] || 'debug').toLowerCase()
 
-if (!['debug', 'release'].includes(variant)) {
-  console.error('Usage: node scripts/build-android.cjs <debug|release>')
+if (!['debug', 'release', 'test', 'lint'].includes(variant)) {
+  console.error('Usage: node scripts/build-android.cjs <debug|release|test|lint>')
   process.exit(2)
 }
+
+function failBuildConfig(message) {
+  console.error(message)
+  process.exit(2)
+}
+
+function validateAndroidBuildOverrides() {
+  const versionCode = process.env.PVZHE_ANDROID_VERSION_CODE
+  if (versionCode && (!/^[1-9][0-9]*$/.test(versionCode) || Number(versionCode) > 2100000000)) {
+    failBuildConfig(`PVZHE_ANDROID_VERSION_CODE 必须是 1-2100000000 的整数: ${versionCode}`)
+  }
+
+  const versionName = process.env.PVZHE_ANDROID_VERSION_NAME
+  if (versionName !== undefined) {
+    const normalized = versionName.trim()
+    if (!normalized || normalized.length > 64 || /[\u0000-\u001f\u007f]/.test(normalized)) {
+      failBuildConfig('PVZHE_ANDROID_VERSION_NAME 必须是 1-64 个无控制字符的文本')
+    }
+  }
+
+  const updateServer = process.env.PVZHE_ANDROID_UPDATE_SERVER
+  if (updateServer !== undefined) {
+    let parsed
+    try {
+      parsed = new URL(updateServer.trim())
+    } catch {
+      failBuildConfig(`PVZHE_ANDROID_UPDATE_SERVER 不是有效 URL: ${updateServer}`)
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)
+      || !parsed.hostname
+      || parsed.username
+      || parsed.password
+      || parsed.search
+      || parsed.hash) {
+      failBuildConfig('PVZHE_ANDROID_UPDATE_SERVER 必须是无凭据、查询参数和片段的 HTTP(S) 地址')
+    }
+  }
+
+  const active = [
+    ['versionCode', versionCode],
+    ['versionName', versionName?.trim()],
+    ['updateServer', updateServer?.trim().replace(/\/+$/, '')]
+  ].filter(([, value]) => value)
+  if (active.length > 0) {
+    console.log(`Android build overrides: ${active.map(([name, value]) => `${name}=${value}`).join(', ')}`)
+  }
+}
+
+validateAndroidBuildOverrides()
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -133,15 +182,29 @@ if (!sdk) {
   process.exit(1)
 }
 
-runNpm(['run', 'mobile:build'])
-
 const androidEnv = {
   ...process.env,
   ANDROID_HOME: sdk,
   ANDROID_SDK_ROOT: sdk
 }
-const task = variant === 'release' ? 'assembleRelease' : 'assembleDebug'
+if (variant === 'debug' || variant === 'release') runNpm(['run', 'mobile:build'])
+
+const task = {
+  debug: 'assembleDebug',
+  release: 'assembleRelease',
+  test: 'testDebugUnitTest',
+  lint: 'lintDebug'
+}[variant]
 runExecutable(findGradle(), ['-p', androidProject, task], { env: androidEnv })
+
+if (variant === 'test') {
+  console.log(`\nAndroid unit test report: ${path.join(androidProject, 'app', 'build', 'reports', 'tests', 'testDebugUnitTest', 'index.html')}`)
+  process.exit(0)
+}
+if (variant === 'lint') {
+  console.log(`\nAndroid lint report: ${path.join(androidProject, 'app', 'build', 'reports', 'lint-results-debug.html')}`)
+  process.exit(0)
+}
 
 const outputRoot = path.join(androidProject, 'app', 'build', 'outputs', 'apk', variant)
 if (variant === 'debug') {

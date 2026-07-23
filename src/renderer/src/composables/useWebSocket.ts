@@ -3,10 +3,13 @@
  * 职责：封装连接/断开/发消息/自动重连逻辑，暴露响应式状态供组件使用
  */
 import { ref, computed } from 'vue'
+import { boundWsLogLine, formatIncomingWsLog } from './wsLogFormatter'
 
 /** WebSocket 服务地址（游戏内置） */
 const DEFAULT_WS_URL = 'ws://127.0.0.1:19826'
 const WS_URL_STORAGE_KEY = 'pvzhe.wsUrl'
+const WS_LOGS_STORAGE_KEY = 'pvzhe.wsLogs'
+const MAX_LOG_LINES = 200
 /** 重连间隔（毫秒） */
 const RECONNECT_INTERVAL = 3000
 /** 最大自动重连次数 */
@@ -18,7 +21,7 @@ export type WsStatus = 'idle' | 'connecting' | 'open' | 'closing' | 'closed' | '
 // ─── 模块级状态（全局单例） ───────────────────────────────────────────────────
 const ws = ref<WebSocket | null>(null)
 const status = ref<WsStatus>('idle')
-const logs = ref<string[]>([])
+const logs = ref<string[]>(loadSharedLogs())
 const retryCount = ref(0)
 const targetUrl = ref(loadTargetUrl())
 
@@ -63,7 +66,6 @@ const statusText = computed(() => {
 })
 
 // ─── 内部：记录日志（限制最大行数，避免内存膨胀） ───────────────────────────────
-const MAX_LOG_LINES = 500
 function sanitizeLogText(text: string): string {
     return text
         .replace(/("control_url"\s*:\s*")[^"]*(")/gi, '$1***$2')
@@ -84,11 +86,38 @@ function isPublicIpv4(value: string): boolean {
 
 function appendLog(line: string): void {
     const time = new Date().toLocaleTimeString('zh-CN')
-    logs.value.push(`[${time}] ${sanitizeLogText(line)}`)
+    logs.value.push(boundWsLogLine(`[${time}] ${sanitizeLogText(line)}`))
     // 超出最大行数时移除最旧的记录
     if (logs.value.length > MAX_LOG_LINES) {
         logs.value.splice(0, logs.value.length - MAX_LOG_LINES)
     }
+    persistSharedLogs()
+}
+
+function loadSharedLogs(): string[] {
+    try {
+        const parsed = JSON.parse(window.localStorage.getItem(WS_LOGS_STORAGE_KEY) || '[]')
+        return Array.isArray(parsed)
+            ? parsed.map(value => boundWsLogLine(String(value))).slice(-MAX_LOG_LINES)
+            : []
+    } catch {
+        return []
+    }
+}
+
+function persistSharedLogs(): void {
+    try {
+        window.localStorage.setItem(WS_LOGS_STORAGE_KEY, JSON.stringify(logs.value.slice(-MAX_LOG_LINES)))
+    } catch { /* ignore storage failures */ }
+}
+
+// Rewrite legacy oversized entries once after loading so both WebViews share the compact form.
+persistSharedLogs()
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('storage', event => {
+        if (event.key === WS_LOGS_STORAGE_KEY) logs.value = loadSharedLogs()
+    })
 }
 
 function loadTargetUrl(): string {
@@ -159,11 +188,8 @@ function createConnection(): void {
         // 尝试解析 JSON 并通知所有外部订阅者
         try {
             const parsed = JSON.parse(raw) as Record<string, unknown>
-            // 过滤 get_status 相关消息，不写入日志（避免每秒刷屏）
-            const isStatusMsg = parsed.cmd === 'get_status' || (parsed.event === undefined && parsed.cmd === 'get_status')
-            if (!isStatusMsg) {
-                appendLog(`← ${raw}`)
-            }
+            const logLine = formatIncomingWsLog(raw, parsed)
+            if (logLine) appendLog(logLine)
             messageHandlers.forEach(fn => fn(parsed))
         } catch {
             // 非 JSON 消息，直接记录
@@ -328,6 +354,7 @@ export function useWebSocket() {
     /** 清空日志 */
     function clearLogs(): void {
         logs.value = []
+        persistSharedLogs()
     }
 
     return {

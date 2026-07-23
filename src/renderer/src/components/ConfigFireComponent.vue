@@ -3,15 +3,20 @@
  * 开火组件默认配置查看器（只读）
  * API: query_config_fire_components — 两步加载：先拉名单，点击后按名查详情
  */
-import { ref, computed, watch } from 'vue'
+import { ref, computed, onBeforeUnmount, watch } from 'vue'
 import { useGameState, type FireComponentData } from '../composables/useGameState'
+import { useWebSocket } from '../composables/useWebSocket'
 import PlantNameSelect from './PlantNameSelect.vue'
 import PropertyHint from './PropertyHint.vue'
 
 const { isConnected, configFireComponents, queryConfigFireComponents } = useGameState()
+const { onMessage } = useWebSocket()
 
 const selectedKey = ref<string | null>(null)
 const isLoadingDetail = ref(false)
+const pendingQuery = ref<'list' | 'detail' | null>(null)
+const queryStatus = ref('')
+let queryTimer: ReturnType<typeof setTimeout> | null = null
 
 const selected = computed(() =>
   configFireComponents.value.find(c => c.packetName === selectedKey.value) ?? null
@@ -23,16 +28,59 @@ const hasDetail = computed(() =>
 )
 
 function selectItem(key: string) {
+  if (pendingQuery.value) return
   selectedKey.value = key
   const item = configFireComponents.value.find(c => c.packetName === key)
   if (!item?.fire_components?.length) {
-    isLoadingDetail.value = true
-    queryConfigFireComponents({ name: key })
+    sendQuery('detail', { name: key })
   }
+}
+
+function sendQuery(kind: 'list' | 'detail', filter?: { name: string }) {
+  if (!isConnected.value || pendingQuery.value) return
+  if (!queryConfigFireComponents(filter)) {
+    queryStatus.value = '发送失败，可重试'
+    return
+  }
+  pendingQuery.value = kind
+  isLoadingDetail.value = kind === 'detail'
+  queryStatus.value = kind === 'detail' ? '正在加载配置详情' : '正在刷新配置列表'
+  clearQueryTimer()
+  queryTimer = setTimeout(() => {
+    queryTimer = null
+    pendingQuery.value = null
+    isLoadingDetail.value = false
+    queryStatus.value = '等待配置回包超时，可重试'
+  }, 8000)
 }
 
 watch(selected, (v) => {
   if (v?.fire_components?.length) isLoadingDetail.value = false
+})
+
+const cleanupMessage = onMessage(data => {
+  if (!isRecord(data) || data.cmd !== 'query_config_fire_components' || !pendingQuery.value) return
+  if (data.status !== 'ok' && data.status !== 'error') return
+  const completed = pendingQuery.value
+  clearQueryTimer()
+  pendingQuery.value = null
+  isLoadingDetail.value = false
+  queryStatus.value = data.status === 'ok'
+    ? completed === 'detail' ? '配置详情已更新' : '配置列表已更新'
+    : String(data.message || '配置查询失败')
+})
+
+watch(isConnected, connected => {
+  if (connected) return
+  clearQueryTimer()
+  pendingQuery.value = null
+  isLoadingDetail.value = false
+  queryStatus.value = '连接已断开'
+})
+
+onBeforeUnmount(() => {
+  cleanupMessage()
+  clearQueryTimer()
 })
 
 // FC 展开/折叠
@@ -60,27 +108,38 @@ function bulletLabel(fc: FireComponentData): string {
   if (bullets.length) return bullets.join(' / ')
   return types.join(' / ')
 }
+
+function clearQueryTimer() {
+  if (queryTimer) clearTimeout(queryTimer)
+  queryTimer = null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 </script>
 
 <template>
-  <div class="flex flex-col h-full overflow-hidden p-3 gap-3">
+  <div class="config-fire-component flex flex-col h-full overflow-hidden p-3 gap-3">
     <!-- 顶部控制栏 -->
-    <div class="flex items-center gap-2 shrink-0">
+    <div class="config-fire-toolbar flex items-center gap-2 shrink-0">
       <button
-        @click="queryConfigFireComponents()"
-        :disabled="!isConnected"
+        @click="sendQuery('list')"
+        :disabled="!isConnected || Boolean(pendingQuery)"
         class="px-3 py-1.5 rounded-lg text-sm font-medium bg-orange-600 hover:bg-orange-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-      >查询配置列表</button>
+      >{{ pendingQuery ? '等待回包' : '查询配置列表' }}</button>
       <div class="flex-1">
         <PlantNameSelect
           :model-value="selectedKey ?? ''"
           :items="configFireComponents"
+          :disabled="Boolean(pendingQuery)"
           placeholder="搜索或选择植物..."
           @update:model-value="v => v && selectItem(v)"
         />
       </div>
       <span class="text-xs text-gray-500 shrink-0">{{ configFireComponents.length }} 条</span>
     </div>
+    <p v-if="queryStatus" class="m-0 text-xs text-gray-500">{{ queryStatus }}</p>
 
     <div class="flex-1 min-h-0 overflow-y-auto">
       <!-- 未选中 -->
@@ -96,7 +155,7 @@ function bulletLabel(fc: FireComponentData): string {
 
       <!-- 详情 -->
       <div v-else-if="hasDetail" class="flex flex-col gap-3">
-        <div class="flex items-center gap-2 text-orange-300 text-sm font-medium">
+        <div class="config-fire-summary flex items-center gap-2 text-orange-300 text-sm font-medium">
           <span>{{ selected?.display }}</span>
           <span class="text-gray-500 text-xs">{{ selected?.packetName }}</span>
           <span class="ml-auto text-xs bg-gray-700 rounded px-2 py-0.5 text-gray-400">只读 · 出厂默认值</span>
@@ -110,7 +169,7 @@ function bulletLabel(fc: FireComponentData): string {
             <!-- FC 标题栏 -->
             <button
               @click="toggleFC(fc.fire_component_id)"
-              class="w-full flex items-center gap-2 px-4 py-2.5 bg-gray-750 hover:bg-gray-700 transition-colors text-left"
+              class="config-fire-heading w-full flex items-center gap-2 px-4 py-2.5 bg-gray-750 hover:bg-gray-700 transition-colors text-left"
             >
               <span class="text-xs font-mono bg-orange-800 text-orange-200 rounded px-2 py-0.5">FC #{{ fc.fire_component_id }}</span>
               <span class="text-sm text-gray-300 flex-1">
@@ -123,7 +182,7 @@ function bulletLabel(fc: FireComponentData): string {
               <!-- 通用参数 -->
               <section>
                 <h4 class="text-xs font-medium text-gray-400 uppercase tracking-wide mb-2">通用参数</h4>
-                <div class="grid grid-cols-3 gap-x-6 gap-y-1 text-xs font-mono">
+                <div class="config-fire-property-grid grid grid-cols-3 gap-x-6 gap-y-1 text-xs font-mono">
                   <div class="flex justify-between"><PropertyHint prop-key="fireAudioName" label="开火音效" label-class="text-gray-500" /><span class="truncate max-w-[8rem] text-right">{{ fc.fireAudioName || '-' }}</span></div>
                   <div class="flex justify-between"><PropertyHint prop-key="fireEventName" label="开火事件" label-class="text-gray-500" /><span class="truncate max-w-[8rem] text-right">{{ fc.fireEventName || '-' }}</span></div>
                   <div class="flex justify-between"><PropertyHint prop-key="fireOverEventName" label="结束事件" label-class="text-gray-500" /><span class="truncate max-w-[8rem] text-right">{{ fc.fireOverEventName || '-' }}</span></div>
@@ -140,7 +199,7 @@ function bulletLabel(fc: FireComponentData): string {
               <!-- 射速参数 -->
               <section>
                 <h4 class="text-xs font-medium text-orange-400 uppercase tracking-wide mb-2">射速参数</h4>
-                <div class="grid grid-cols-3 gap-x-6 gap-y-1 text-xs font-mono">
+                <div class="config-fire-property-grid grid grid-cols-3 gap-x-6 gap-y-1 text-xs font-mono">
                   <div class="flex justify-between"><PropertyHint prop-key="fireInterval" label="当前间隔" label-class="text-gray-500" /><span>{{ fc.fireInterval.toFixed(3) }}s</span></div>
                   <div class="flex justify-between"><PropertyHint prop-key="fireIntervalBase" label="基准间隔" label-class="text-gray-500" /><span>{{ fc.fireIntervalBase.toFixed(3) }}s</span></div>
                   <div class="flex justify-between"><PropertyHint prop-key="fireIntervalOffset" label="随机偏移" label-class="text-gray-500" /><span>{{ fc.fireIntervalOffset.toFixed(3) }}</span></div>
@@ -153,7 +212,7 @@ function bulletLabel(fc: FireComponentData): string {
               <!-- 检测参数 -->
               <section>
                 <h4 class="text-xs font-medium text-blue-400 uppercase tracking-wide mb-2">检测参数</h4>
-                <div class="grid grid-cols-3 gap-x-6 gap-y-1 text-xs font-mono">
+                <div class="config-fire-property-grid grid grid-cols-3 gap-x-6 gap-y-1 text-xs font-mono">
                   <div class="flex justify-between"><PropertyHint prop-key="fireLength" label="射程" label-class="text-gray-500" /><span>{{ fc.fireLength === -1 ? '全场' : fc.fireLength }}</span></div>
                   <div class="flex justify-between"><PropertyHint prop-key="checkLength" label="检测距离" label-class="text-gray-500" /><span>{{ fc.checkLength === -1 ? '全场' : fc.checkLength }}</span></div>
                   <div class="flex justify-between"><PropertyHint prop-key="checkIntervalMax" label="检测帧间" label-class="text-gray-500" /><span>{{ fc.checkIntervalMax }}</span></div>
@@ -240,3 +299,32 @@ function bulletLabel(fc: FireComponentData): string {
     </div>
   </div>
 </template>
+
+<style scoped>
+@media (max-width: 700px) {
+  .config-fire-component {
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
+  }
+
+  .config-fire-toolbar,
+  .config-fire-summary,
+  .config-fire-heading {
+    flex-wrap: wrap;
+  }
+
+  .config-fire-toolbar > div {
+    min-width: 12rem;
+  }
+
+  .config-fire-summary > span:last-child {
+    margin-left: 0;
+  }
+
+  .config-fire-property-grid {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.35rem;
+  }
+}
+</style>

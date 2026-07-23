@@ -9,6 +9,9 @@ release/
 .cache/dll-patcher/
 .cache/dll-patcher-reference/
 coverage/
+playwright-report/
+test-results/
+tools/screenshots/
 *.tsbuildinfo
 
 # 日志文件

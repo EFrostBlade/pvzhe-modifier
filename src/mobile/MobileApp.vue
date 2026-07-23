@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   getPlatformBridge,
+  type AppInfo,
+  type ModInstallProgress,
   type ModStatus,
   type OverlayPermissionStatus,
   type OverlaySettings,
@@ -25,6 +27,9 @@ import {
   type QuickActionTone,
   type RecentCard
 } from './mobilePreferences'
+import { useMobileCardCatalog } from './useMobileCardCatalog'
+import OverlayCardPicker from './OverlayCardPicker.vue'
+import { clampPlacementCoordinate } from './placementCoordinates'
 
 type MobileTab = 'home' | 'resources' | 'battle' | 'slots' | 'place' | 'unlock' | 'config' | 'console'
 
@@ -47,7 +52,6 @@ const {
   connect,
   disconnect,
   sendJSON,
-  sendMessage,
   setTargetUrl,
   onMessage,
   clearLogs
@@ -62,14 +66,14 @@ const {
   configZombies,
   configProjectiles,
   getStatus,
-  queryPlants,
-  queryZombies,
   queryConfigPlants,
   queryConfigZombies,
   queryConfigProjectiles
 } = game
+const cardCatalog = useMobileCardCatalog()
 
 const appVersion = ref('')
+const appInfo = ref<AppInfo>({ appVersion: '' })
 const selectedTab = ref<MobileTab>('home')
 const storage = ref<StoragePermissionStatus>({ granted: false, mode: 'none' })
 const overlayStatus = ref<OverlayPermissionStatus>({ granted: false, running: false })
@@ -82,20 +86,30 @@ const modStatus = ref<ModStatus>({
   message: '正在检查...'
 })
 const nativeBusy = ref(false)
+const installProgress = ref<ModInstallProgress | null>(null)
+const installOperation = ref<'mod' | 'app' | null>(null)
+const awaitingApkInstallPermission = ref(false)
 const nativeMessage = ref('')
 const nativeMessageType = ref<'ok' | 'error' | 'info'>('info')
 const lastSyncAt = ref('')
 const activeProbePending = ref(false)
 const activeProbeMessage = ref('尚未探测')
+const runtimeBuildId = ref('')
+const compatProbeConfirmed = ref(false)
 const manualJson = ref('{"cmd":"get_status"}')
 const consoleInput = ref('/fps')
 const pending = reactive<Record<string, boolean>>({})
 const pendingCmd = reactive<Record<string, string>>({})
 const feedback = reactive<Record<string, string>>({})
+const pendingStarted = new Map<string, number>()
+const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const feedbackTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const holdingActionId = ref('')
 const editingQuickActions = ref(false)
 const quickActionIds = ref(loadQuickActionIds())
 const recentCards = ref(loadRecentCards())
 let activeProbeTimer: ReturnType<typeof setTimeout> | null = null
+let holdActionTimer: ReturnType<typeof setTimeout> | null = null
 
 const resources = reactive({
   sun: '9999',
@@ -210,6 +224,37 @@ const mainActionLabel = computed(() => {
   return '刷新状态'
 })
 
+const appUpdateAvailable = computed(() => {
+  const current = appInfo.value.appVersionCode
+  const latest = appInfo.value.latestVersionCode
+  return typeof current === 'number' && typeof latest === 'number' && latest > current
+})
+
+const appUpdateButtonLabel = computed(() => {
+  if (awaitingApkInstallPermission.value) return '等待授权'
+  if (nativeBusy.value) return '处理中...'
+  return '立即更新'
+})
+
+const installProgressAriaLabel = computed(() =>
+  installOperation.value === 'app' ? 'Android 修改器更新进度' : 'Mod 安装进度'
+)
+
+const installProgressPercent = computed(() => {
+  const progress = installProgress.value
+  if (!progress || progress.totalBytes <= 0) return null
+  return Math.max(0, Math.min(100, Math.round(progress.completedBytes / progress.totalBytes * 100)))
+})
+
+const installProgressDetail = computed(() => {
+  const progress = installProgress.value
+  if (!progress) return ''
+  if (progress.totalBytes > 0) {
+    return `${formatBytes(progress.completedBytes)} / ${formatBytes(progress.totalBytes)}`
+  }
+  return progress.completedBytes > 0 ? formatBytes(progress.completedBytes) : '正在准备'
+})
+
 const statusCards = computed(() => [
   {
     label: '文件状态',
@@ -242,6 +287,12 @@ const statusCards = computed(() => [
 const cleanupMessage = onMessage(data => {
   const msg = data as Record<string, unknown>
 
+  if (msg.event === 'connected' && isRecord(msg.data)) {
+    const buildId = String(msg.data.mod_build_id ?? '').trim()
+    runtimeBuildId.value = buildId
+    if (buildId && compatProbeConfirmed.value) markRuntimeActive()
+  }
+
   if (msg.cmd === 'compat_probe') {
     finishActiveProbe(msg)
   }
@@ -258,10 +309,10 @@ watch(isConnected, connected => {
   if (connected) {
     probeModActive()
     getStatus()
-    if (plants.value.length === 0) queryPlants()
-    if (zombies.value.length === 0) queryZombies()
   } else {
-    setRuntimeInactive('WS 未连接')
+    cancelHeldAction()
+    clearAllPending('连接已断开')
+    setRuntimeInactive('WS 未连接', true)
   }
 })
 
@@ -270,11 +321,16 @@ onMounted(async () => {
   await refreshNativeState()
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('storage', onSharedStorageChanged)
+  if (modStatus.value.installed && !isConnected.value && status.value !== 'connecting') connect()
 })
 
 onUnmounted(() => {
   cleanupMessage()
+  cancelHeldAction()
   clearActiveProbeTimer()
+  clearAllPending()
+  for (const timer of feedbackTimers.values()) clearTimeout(timer)
+  feedbackTimers.clear()
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('storage', onSharedStorageChanged)
 })
@@ -282,8 +338,10 @@ onUnmounted(() => {
 async function refreshNativeState() {
   try {
     const info = await bridge.getAppInfo()
+    appInfo.value = info
     appVersion.value = info.appVersion
   } catch {
+    appInfo.value = { appVersion: bridge.platform }
     appVersion.value = bridge.platform
   }
 
@@ -302,11 +360,21 @@ async function refreshNativeState() {
   }
 }
 
-function onVisibilityChange() {
+async function onVisibilityChange() {
   if (document.visibilityState !== 'visible') return
   quickActionIds.value = loadQuickActionIds()
   recentCards.value = loadRecentCards()
-  refreshNativeState()
+  if (awaitingApkInstallPermission.value) {
+    awaitingApkInstallPermission.value = false
+    try {
+      const permission = await bridge.checkApkInstallPermission()
+      if (permission.granted) await installOrUpdateApp()
+      else setNativeMessage('仍未允许安装未知应用', 'error')
+    } catch (err) {
+      setNativeMessage(`安装权限检查失败: ${messageOf(err)}`, 'error')
+    }
+  }
+  await refreshNativeState()
   if (modStatus.value.installed && !isConnected.value && status.value !== 'connecting') connect()
   if (isConnected.value) {
     probeModActive()
@@ -315,7 +383,7 @@ function onVisibilityChange() {
 }
 
 async function runMainAction() {
-  if (nativeBusy.value) return
+  if (nativeBusy.value || status.value === 'connecting' || activeProbePending.value) return
 
   if (!storage.value.granted) {
     await bridge.openStoragePermissionSettings()
@@ -342,14 +410,68 @@ async function runMainAction() {
 
 async function installOrUpdateMod() {
   nativeBusy.value = true
+  installOperation.value = 'mod'
+  installProgress.value = {
+    stage: 'preparing',
+    completedBytes: 0,
+    totalBytes: -1,
+    message: '正在准备安装 Mod'
+  }
   setNativeMessage('正在安装 Mod...', 'info')
   try {
-    const result = await bridge.installOrUpdateMod()
+    const result = await bridge.installOrUpdateMod(progress => {
+      installProgress.value = progress
+      setNativeMessage(progress.message, 'info')
+    })
     setNativeMessage(result.message, result.success ? 'ok' : 'error')
     await refreshNativeState()
   } catch (err) {
     setNativeMessage(`安装失败: ${messageOf(err)}`, 'error')
   } finally {
+    installProgress.value = null
+    installOperation.value = null
+    nativeBusy.value = false
+  }
+}
+
+async function requestAppUpdate() {
+  if (nativeBusy.value) return
+  try {
+    const permission = await bridge.checkApkInstallPermission()
+    if (!permission.granted) {
+      awaitingApkInstallPermission.value = true
+      setNativeMessage('请允许本应用安装未知应用；返回后将自动继续', 'info')
+      await bridge.openApkInstallPermissionSettings()
+      return
+    }
+    await installOrUpdateApp()
+  } catch (err) {
+    awaitingApkInstallPermission.value = false
+    setNativeMessage(`控制端更新失败: ${messageOf(err)}`, 'error')
+  }
+}
+
+async function installOrUpdateApp() {
+  nativeBusy.value = true
+  installOperation.value = 'app'
+  installProgress.value = {
+    stage: 'preparing',
+    completedBytes: 0,
+    totalBytes: -1,
+    message: '正在准备更新 Android 修改器'
+  }
+  setNativeMessage('正在更新 Android 修改器...', 'info')
+  try {
+    const result = await bridge.installOrUpdateApp(progress => {
+      installProgress.value = progress
+      setNativeMessage(progress.message, 'info')
+    })
+    setNativeMessage(result.message, result.success ? 'ok' : 'error')
+  } catch (err) {
+    setNativeMessage(`控制端更新失败: ${messageOf(err)}`, 'error')
+  } finally {
+    installProgress.value = null
+    installOperation.value = null
     nativeBusy.value = false
   }
 }
@@ -361,7 +483,9 @@ async function startGameAndConnect() {
   try {
     const result = await bridge.launchGame()
     setNativeMessage(result.message, result.success ? 'ok' : 'error')
+    if (!result.success) disconnect()
   } catch (err) {
+    disconnect()
     setNativeMessage(`启动失败: ${messageOf(err)}`, 'error')
   } finally {
     nativeBusy.value = false
@@ -411,10 +535,12 @@ function setOverlaySize(size: OverlaySettings['size']) {
 function onSharedStorageChanged(event: StorageEvent) {
   if (event.key === QUICK_ACTIONS_STORAGE_KEY) quickActionIds.value = loadQuickActionIds()
   if (event.key === RECENT_CARDS_STORAGE_KEY) recentCards.value = loadRecentCards()
+  cardCatalog.handleStorageEvent(event)
 }
 
 function probeModActive() {
   if (!isConnected.value || activeProbePending.value) return
+  compatProbeConfirmed.value = false
   activeProbePending.value = true
   activeProbeMessage.value = '正在发送 compat_probe'
   if (!sendJSON({ cmd: 'compat_probe' })) {
@@ -435,18 +561,25 @@ function finishActiveProbe(msg: Record<string, unknown>) {
   clearActiveProbeTimer()
   activeProbePending.value = false
   if (msg.status === 'ok') {
-    const data = isRecord(msg.data) ? msg.data : {}
-    const version = data.mod_version ?? data.version ?? data.probe_version ?? ''
-    modStatus.value = {
-      ...modStatus.value,
-      active: true,
-      activeVersion: String(version || ''),
-      message: 'Mod 文件已安装，运行态已确认'
+    compatProbeConfirmed.value = true
+    if (runtimeBuildId.value) markRuntimeActive()
+    else {
+      modStatus.value = { ...modStatus.value, active: false, activeVersion: '' }
+      activeProbeMessage.value = 'compat_probe 已回包，但连接事件缺少 mod_build_id'
     }
-    activeProbeMessage.value = version ? `compat_probe ok: ${version}` : 'compat_probe ok'
   } else {
     setRuntimeInactive(String(msg.message ?? 'compat_probe 返回错误'))
   }
+}
+
+function markRuntimeActive() {
+  modStatus.value = {
+    ...modStatus.value,
+    active: true,
+    activeVersion: runtimeBuildId.value,
+    message: 'Mod 文件已安装，运行态已确认'
+  }
+  activeProbeMessage.value = `compat_probe ok · ${runtimeBuildId.value}`
 }
 
 function clearActiveProbeTimer() {
@@ -456,9 +589,11 @@ function clearActiveProbeTimer() {
   }
 }
 
-function setRuntimeInactive(message: string) {
+function setRuntimeInactive(message: string, clearBuildId = false) {
   clearActiveProbeTimer()
   activeProbePending.value = false
+  compatProbeConfirmed.value = false
+  if (clearBuildId) runtimeBuildId.value = ''
   modStatus.value = {
     ...modStatus.value,
     active: false,
@@ -472,6 +607,36 @@ function runQuick(action: MobileQuickActionDefinition) {
   const payload = buildQuickActionCommand(action, gameStatus)
   if (payload.cmd === 'set_vase_preview_overlay') rememberVasePreviewOverlayPreference(Boolean(payload.enabled))
   runCommand(action.id, payload)
+}
+
+function runQuickClick(action: MobileQuickActionDefinition) {
+  if (action.tone !== 'danger') runQuick(action)
+}
+
+function beginQuickHold(action: MobileQuickActionDefinition) {
+  if (action.tone === 'danger' && !pending[action.id]) {
+    beginHeldAction(action.id, () => runQuick(action))
+  }
+}
+
+function beginHeldCommand(id: string, payload: Record<string, unknown>) {
+  if (!pending[id]) beginHeldAction(id, () => runCommand(id, payload))
+}
+
+function beginHeldAction(id: string, callback: () => void) {
+  cancelHeldAction()
+  holdingActionId.value = id
+  holdActionTimer = setTimeout(() => {
+    holdActionTimer = null
+    holdingActionId.value = ''
+    callback()
+  }, 600)
+}
+
+function cancelHeldAction() {
+  if (holdActionTimer) clearTimeout(holdActionTimer)
+  holdActionTimer = null
+  holdingActionId.value = ''
 }
 
 function toggleQuickAction(id: string) {
@@ -512,6 +677,7 @@ function runToggle(action: ToggleAction) {
 }
 
 function runCommand(id: string, payload: Record<string, unknown>) {
+  if (pending[id]) return false
   if (!isConnected.value) {
     setFeedback(id, '未连接')
     return false
@@ -522,21 +688,32 @@ function runCommand(id: string, payload: Record<string, unknown>) {
 
   pending[id] = true
   pendingCmd[id] = String(payload.cmd ?? '')
+  pendingStarted.set(id, Date.now())
   feedback[id] = '已排队'
+  clearPendingTimer(id)
+  pendingTimers.set(id, setTimeout(() => {
+    pendingTimers.delete(id)
+    if (!pending[id]) return
+    pending[id] = false
+    delete pendingCmd[id]
+    pendingStarted.delete(id)
+    setTimedFeedback(id, '等待超时，可重试', 2400)
+  }, 8000))
   vibrate(20)
   return true
 }
 
 function resolvePending(cmd: string, result: 'ok' | 'error') {
-  for (const id of Object.keys(pendingCmd)) {
-    if (!pending[id] || pendingCmd[id] !== cmd) continue
-    pending[id] = false
-    feedback[id] = result === 'ok' ? '已生效' : '失败'
-    delete pendingCmd[id]
-    setTimeout(() => {
-      if (!pending[id]) feedback[id] = ''
-    }, 1800)
-  }
+  const id = Object.keys(pendingCmd)
+    .filter(item => pending[item] && pendingCmd[item] === cmd)
+    .sort((left, right) => (pendingStarted.get(left) ?? 0) - (pendingStarted.get(right) ?? 0))[0]
+  if (!id) return
+
+  pending[id] = false
+  delete pendingCmd[id]
+  pendingStarted.delete(id)
+  clearPendingTimer(id)
+  setTimedFeedback(id, result === 'ok' ? '已生效' : '失败', 1800)
 
   if (result === 'ok' && shouldRefreshAfter(cmd)) {
     setTimeout(() => getStatus(), 250)
@@ -557,18 +734,53 @@ function shouldRefreshAfter(cmd: string) {
 }
 
 function setFeedback(id: string, text: string) {
+  setTimedFeedback(id, text, 1400)
+}
+
+function setTimedFeedback(id: string, text: string, duration: number) {
+  clearFeedbackTimer(id)
   feedback[id] = text
-  setTimeout(() => { feedback[id] = '' }, 1400)
+  feedbackTimers.set(id, setTimeout(() => {
+    feedbackTimers.delete(id)
+    if (!pending[id]) feedback[id] = ''
+  }, duration))
+}
+
+function clearPendingTimer(id: string) {
+  const timer = pendingTimers.get(id)
+  if (timer) clearTimeout(timer)
+  pendingTimers.delete(id)
+}
+
+function clearFeedbackTimer(id: string) {
+  const timer = feedbackTimers.get(id)
+  if (timer) clearTimeout(timer)
+  feedbackTimers.delete(id)
+}
+
+function clearAllPending(message = '') {
+  for (const timer of pendingTimers.values()) clearTimeout(timer)
+  pendingTimers.clear()
+  for (const id of Object.keys(pending)) {
+    if (!pending[id]) continue
+    pending[id] = false
+    delete pendingCmd[id]
+    pendingStarted.delete(id)
+    if (message) setTimedFeedback(id, message, 1800)
+  }
 }
 
 function sendManualJson() {
   const text = manualJson.value.trim()
   if (!text) return
   try {
-    JSON.parse(text)
-    if (sendMessage(text)) vibrate(15)
-  } catch {
-    setNativeMessage('手动指令不是有效 JSON', 'error')
+    const payload = JSON.parse(text) as unknown
+    if (!isRecord(payload) || typeof payload.cmd !== 'string' || !payload.cmd.trim()) {
+      throw new Error('手动指令必须是包含 cmd 的 JSON 对象')
+    }
+    runCommand('manual_json', payload)
+  } catch (err) {
+    setNativeMessage(messageOf(err), 'error')
   }
 }
 
@@ -576,6 +788,16 @@ function runConsoleInput() {
   const input = consoleInput.value.trim()
   if (!input) return
   runCommand('console_execute', { cmd: 'console_execute', input })
+}
+
+function beginConsoleInputHold() {
+  if (!consoleInput.value.trim() || pending.console_execute) return
+  beginHeldAction('console_execute', runConsoleInput)
+}
+
+function beginManualJsonHold() {
+  if (!manualJson.value.trim()) return
+  beginHeldAction('manual_json', sendManualJson)
 }
 
 function runResource(id: string, payload: Record<string, unknown>) {
@@ -630,8 +852,8 @@ function placePlant() {
   const sent = runCommand('place_plant', {
     cmd: 'place_plant',
     name: placeForm.plantName.trim(),
-    x: toInt(placeForm.plantX, 3),
-    y: toInt(placeForm.plantY, 2)
+    x: clampPlacementCoordinate(toInt(placeForm.plantX, 3), 1, 16),
+    y: clampPlacementCoordinate(toInt(placeForm.plantY, 2), 1, 9)
   })
   if (sent) rememberCard(placeForm.plantName.trim(), 'plant')
 }
@@ -640,7 +862,7 @@ function placeZombie() {
   const payload: Record<string, unknown> = {
     cmd: 'place_zombie',
     name: placeForm.zombieName.trim(),
-    line: toInt(placeForm.zombieLine, 3)
+    line: clampPlacementCoordinate(toInt(placeForm.zombieLine, 3), 1, 9)
   }
   if (placeForm.zombieOffset.trim()) payload.x_offset = toNumber(placeForm.zombieOffset, 0)
   if (runCommand('place_zombie', payload)) rememberCard(placeForm.zombieName.trim(), 'zombie')
@@ -700,6 +922,15 @@ function applyConfigModify() {
   runCommand('modify_config', filter ? { cmd, props, filter } : { cmd, props })
 }
 
+function applyConfigModifyClick() {
+  if (configForm.name.trim()) applyConfigModify()
+}
+
+function beginConfigModify() {
+  if (pending.modify_config) return
+  if (!configForm.name.trim()) beginHeldAction('modify_config', applyConfigModify)
+}
+
 async function copyLogs() {
   await bridge.copyText(logs.value.join('\n'))
   setNativeMessage('日志已复制', 'ok')
@@ -742,10 +973,6 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value))
 }
 
-function cardLabel(card: CardInfo) {
-  return card.display ? `${card.display} / ${card.name}` : card.name
-}
-
 function actionClass(tone: QuickActionTone) {
   if (tone === 'danger') return 'border-red-700 bg-red-950 text-red-100'
   if (tone === 'warn') return 'border-amber-700 bg-amber-950 text-amber-100'
@@ -754,12 +981,23 @@ function actionClass(tone: QuickActionTone) {
 }
 
 function buttonFeedback(id: string, experimental = false) {
-  const state = pending[id] ? '已排队' : feedback[id] || '点按发送'
+  const state = holdingActionId.value === id
+    ? '继续按住'
+    : pending[id]
+    ? '已排队'
+    : feedback[id] || '点按发送'
   return experimental ? `Experimental · ${state}` : state
 }
 
 function vibrate(ms: number) {
   try { navigator.vibrate?.(ms) } catch { /* ignore */ }
+}
+
+function formatBytes(value: number) {
+  const bytes = Math.max(0, Number.isFinite(value) ? value : 0)
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 </script>
 
@@ -779,6 +1017,28 @@ function vibrate(ms: number) {
         </span>
       </header>
 
+      <section
+        v-if="appUpdateAvailable"
+        data-testid="app-update-banner"
+        class="flex items-center gap-3 rounded-lg border border-amber-700 bg-amber-950 px-3 py-2.5"
+      >
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-semibold text-amber-100">Android 修改器有新版本</p>
+          <p class="mt-0.5 break-words text-xs text-amber-300">
+            当前 {{ appInfo.appVersion || '未知' }}，最新 {{ appInfo.latestVersion || appInfo.latestVersionCode }}
+          </p>
+        </div>
+        <button
+          data-testid="app-update-action"
+          type="button"
+          :disabled="nativeBusy || awaitingApkInstallPermission"
+          class="min-h-10 shrink-0 rounded bg-amber-600 px-3 py-2 text-sm font-semibold text-white active:bg-amber-700 disabled:opacity-50"
+          @click="requestAppUpdate"
+        >
+          {{ appUpdateButtonLabel }}
+        </button>
+      </section>
+
       <section class="grid gap-2 sm:grid-cols-4">
         <div
           v-for="card in statusCards"
@@ -794,8 +1054,9 @@ function vibrate(ms: number) {
       <section class="rounded-lg border border-gray-800 bg-gray-900 p-3">
         <div class="flex items-center gap-2">
           <button
+            data-testid="main-action"
             @click="runMainAction"
-            :disabled="nativeBusy"
+            :disabled="nativeBusy || status === 'connecting' || activeProbePending"
             class="min-h-12 flex-1 rounded-lg bg-blue-600 px-4 py-3 text-base font-semibold text-white active:bg-blue-700 disabled:opacity-50"
           >
             {{ mainActionLabel }}
@@ -853,6 +1114,33 @@ function vibrate(ms: number) {
               @change="applyOverlaySettings"
             />
           </label>
+        </div>
+        <div
+          v-if="installProgress"
+          data-testid="install-progress"
+          class="mt-3 space-y-1.5 px-1"
+          role="progressbar"
+          :aria-label="installProgressAriaLabel"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-valuenow="installProgressPercent ?? undefined"
+        >
+          <div class="flex items-start justify-between gap-3 text-xs">
+            <span class="min-w-0 break-words text-gray-200">{{ installProgress.message }}</span>
+            <span class="shrink-0 tabular-nums text-gray-400">
+              {{ installProgressPercent === null ? installProgressDetail : `${installProgressPercent}%` }}
+            </span>
+          </div>
+          <div class="h-1.5 overflow-hidden rounded bg-gray-800">
+            <div
+              class="h-full rounded bg-blue-500 transition-[width] duration-200"
+              :class="installProgressPercent === null ? 'animate-pulse' : ''"
+              :style="{ width: installProgressPercent === null ? '35%' : `${installProgressPercent}%` }"
+            />
+          </div>
+          <p v-if="installProgressPercent !== null" class="text-right text-[11px] text-gray-500">
+            {{ installProgressDetail }}
+          </p>
         </div>
         <p
           v-if="nativeMessage"
@@ -922,8 +1210,12 @@ function vibrate(ms: number) {
           <button
             v-for="action in quickActions"
             :key="action.id"
-            @click="runQuick(action)"
-            :disabled="pending[action.id]"
+            @click="runQuickClick(action)"
+            @pointerdown="beginQuickHold(action)"
+            @pointerup="cancelHeldAction"
+            @pointercancel="cancelHeldAction"
+            @pointerleave="cancelHeldAction"
+            :disabled="!isConnected || pending[action.id]"
             class="min-h-14 rounded-lg border px-3 py-2 text-left text-sm font-medium disabled:opacity-60"
             :class="actionClass(action.tone)"
           >
@@ -942,18 +1234,18 @@ function vibrate(ms: number) {
         <div class="space-y-3">
           <div class="grid grid-cols-[1fr_auto_auto] gap-2">
             <input v-model="resources.sunAdd" inputmode="numeric" class="mobile-input" placeholder="增加阳光" />
-            <button class="mobile-button blue" @click="runResource('add_sun_custom', { cmd: 'add_sun', value: toInt(resources.sunAdd, 0) })">增加</button>
-            <button class="mobile-button blue" @click="runResource('set_sun_custom', { cmd: 'set_sun', value: toInt(resources.sun, 9999) })">设为</button>
+            <button class="mobile-button blue" :disabled="!isConnected || pending.add_sun_custom" @click="runResource('add_sun_custom', { cmd: 'add_sun', value: toInt(resources.sunAdd, 0) })">{{ pending.add_sun_custom ? '等待回包' : '增加' }}</button>
+            <button class="mobile-button blue" :disabled="!isConnected || pending.set_sun_custom" @click="runResource('set_sun_custom', { cmd: 'set_sun', value: toInt(resources.sun, 9999) })">{{ pending.set_sun_custom ? '等待回包' : '设为' }}</button>
           </div>
           <input v-model="resources.sun" inputmode="numeric" class="mobile-input" placeholder="目标阳光" />
           <div class="grid grid-cols-[1fr_auto] gap-2">
             <input v-model="resources.coinAdd" inputmode="numeric" class="mobile-input" placeholder="增加金币" />
-            <button class="mobile-button green" @click="runResource('add_coin_custom', { cmd: 'add_coin', value: toInt(resources.coinAdd, 0) })">增加金币</button>
+            <button class="mobile-button green" :disabled="!isConnected || pending.add_coin_custom" @click="runResource('add_coin_custom', { cmd: 'add_coin', value: toInt(resources.coinAdd, 0) })">{{ pending.add_coin_custom ? '等待回包' : '增加金币' }}</button>
           </div>
           <div class="grid grid-cols-[1fr_auto_auto] gap-2">
             <input v-model="resources.crystalAdd" inputmode="numeric" class="mobile-input" placeholder="增加水晶" />
-            <button class="mobile-button green" @click="runResource('add_crystal_custom', { cmd: 'add_crystal', value: toInt(resources.crystalAdd, 0) })">增加</button>
-            <button class="mobile-button green" @click="runResource('set_crystal_custom', { cmd: 'set_crystal', value: toInt(resources.crystal, 0) })">设为</button>
+            <button class="mobile-button green" :disabled="!isConnected || pending.add_crystal_custom" @click="runResource('add_crystal_custom', { cmd: 'add_crystal', value: toInt(resources.crystalAdd, 0) })">{{ pending.add_crystal_custom ? '等待回包' : '增加' }}</button>
+            <button class="mobile-button green" :disabled="!isConnected || pending.set_crystal_custom" @click="runResource('set_crystal_custom', { cmd: 'set_crystal', value: toInt(resources.crystal, 0) })">{{ pending.set_crystal_custom ? '等待回包' : '设为' }}</button>
           </div>
           <input v-model="resources.crystal" inputmode="numeric" class="mobile-input" placeholder="目标水晶" />
         </div>
@@ -965,7 +1257,7 @@ function vibrate(ms: number) {
             v-for="action in battleToggles"
             :key="action.id"
             @click="runToggle(action)"
-            :disabled="pending[action.id]"
+            :disabled="!isConnected || pending[action.id]"
             class="min-h-16 rounded-lg border px-3 py-2 text-left text-sm disabled:opacity-45"
             :class="Boolean(gameStatus[action.statusKey])
               ? 'border-emerald-600 bg-emerald-950 text-emerald-100'
@@ -978,17 +1270,25 @@ function vibrate(ms: number) {
           </button>
         </div>
         <div class="mt-3 grid grid-cols-2 gap-2">
-          <button class="mobile-button red" @click="runCommand('instant_win', { cmd: 'instant_win' })">直接胜利</button>
-          <button class="mobile-button warn" @click="runCommand('clear_craters', { cmd: 'clear_craters' })">清除弹坑</button>
-          <button class="mobile-button gray" @click="runCommand('get_status_battle', { cmd: 'get_status' })">刷新状态</button>
+          <button
+            class="mobile-button red"
+            :disabled="!isConnected || pending.instant_win"
+            @pointerdown.prevent="beginHeldCommand('instant_win', { cmd: 'instant_win' })"
+            @pointerup.prevent="cancelHeldAction"
+            @pointercancel="cancelHeldAction"
+            @pointerleave="cancelHeldAction"
+          >{{ pending.instant_win ? '等待回包' : holdingActionId === 'instant_win' ? '继续按住' : '按住直接胜利' }}</button>
+          <button class="mobile-button warn" :disabled="!isConnected || pending.clear_craters" @click="runCommand('clear_craters', { cmd: 'clear_craters' })">{{ pending.clear_craters ? '等待回包' : '清除弹坑' }}</button>
+          <button class="mobile-button gray" :disabled="!isConnected || pending.get_status_battle" @click="runCommand('get_status_battle', { cmd: 'get_status' })">{{ pending.get_status_battle ? '等待回包' : '刷新状态' }}</button>
         </div>
       </section>
 
       <section v-else-if="selectedTab === 'slots'" class="space-y-3 rounded-lg border border-gray-800 bg-gray-900 p-3">
         <div class="flex gap-2">
-          <button class="mobile-button gray flex-1" @click="runCommand('get_status_slots', { cmd: 'get_status' })">刷新卡槽</button>
-          <button class="mobile-button gray flex-1" @click="queryPlants(); queryZombies()">加载卡牌</button>
+          <button class="mobile-button gray flex-1" :disabled="!isConnected || pending.get_status_slots" @click="runCommand('get_status_slots', { cmd: 'get_status' })">{{ pending.get_status_slots ? '等待回包' : '刷新卡槽' }}</button>
+          <button class="mobile-button gray flex-1" :disabled="!isConnected || cardCatalog.loading.value" @click="cardCatalog.refresh">{{ cardCatalog.loading.value ? '加载中' : '刷新卡牌' }}</button>
         </div>
+        <p class="rounded bg-gray-950 px-3 py-2 text-xs text-gray-500">{{ cardCatalog.message.value }}</p>
         <div v-if="recentCards.length" class="flex gap-1.5 overflow-x-auto pb-1">
           <button
             v-for="card in recentCards"
@@ -1014,18 +1314,17 @@ function vibrate(ms: number) {
         <div class="grid grid-cols-2 gap-2">
           <input v-model="slotForm.slot" inputmode="numeric" class="mobile-input" placeholder="槽位" />
           <input v-model="slotForm.count" inputmode="numeric" class="mobile-input" :placeholder="`扩槽 > ${gameStatus.slots.length || 0}，最大 16`" />
-          <input v-model="slotForm.name" class="mobile-input col-span-2" list="card-list" placeholder="卡牌名" />
+          <div class="col-span-2">
+            <OverlayCardPicker v-model="slotForm.name" :cards="knownCards" empty-text="卡牌列表尚未就绪" />
+          </div>
           <input v-model="slotForm.cost" inputmode="numeric" class="mobile-input" placeholder="费用" />
           <input v-model="slotForm.cooldown" inputmode="decimal" class="mobile-input" placeholder="冷却秒" />
         </div>
-        <datalist id="card-list">
-          <option v-for="card in knownCards" :key="card.name" :value="card.name">{{ cardLabel(card) }}</option>
-        </datalist>
         <div class="grid grid-cols-2 gap-2">
-          <button class="mobile-button blue" @click="applySlotReplace">替换卡槽</button>
-          <button class="mobile-button blue" @click="applySlotCost">改费用</button>
-          <button class="mobile-button blue" @click="applySlotCooldown">改冷却</button>
-          <button class="mobile-button warn" :disabled="gameStatus.slots.length === 0" @click="applySlotCount">扩展格数</button>
+          <button class="mobile-button blue" :disabled="!isConnected || pending.set_slot" @click="applySlotReplace">{{ pending.set_slot ? '等待回包' : '替换卡槽' }}</button>
+          <button class="mobile-button blue" :disabled="!isConnected || pending.set_packet_cost" @click="applySlotCost">{{ pending.set_packet_cost ? '等待回包' : '改费用' }}</button>
+          <button class="mobile-button blue" :disabled="!isConnected || pending.set_packet_cooldown" @click="applySlotCooldown">{{ pending.set_packet_cooldown ? '等待回包' : '改冷却' }}</button>
+          <button class="mobile-button warn" :disabled="!isConnected || pending.set_slot_count || gameStatus.slots.length === 0" @click="applySlotCount">{{ pending.set_slot_count ? '等待回包' : '扩展格数' }}</button>
         </div>
       </section>
 
@@ -1040,30 +1339,58 @@ function vibrate(ms: number) {
         </div>
         <div class="rounded border border-gray-800 bg-gray-950 p-3">
           <h2 class="mb-2 text-sm font-semibold">放置植物</h2>
-          <input v-model="placeForm.plantName" class="mobile-input" list="card-list" placeholder="植物名" />
+          <OverlayCardPicker v-model="placeForm.plantName" :cards="plants" empty-text="植物列表尚未就绪" />
           <div class="mt-2 grid grid-cols-2 gap-2">
-            <input v-model="placeForm.plantX" inputmode="numeric" class="mobile-input" placeholder="列 x" />
-            <input v-model="placeForm.plantY" inputmode="numeric" class="mobile-input" placeholder="行 y" />
+            <input v-model="placeForm.plantX" type="number" inputmode="numeric" min="1" max="16" class="mobile-input" placeholder="列 x（从 1 开始）" />
+            <input v-model="placeForm.plantY" type="number" inputmode="numeric" min="1" max="9" class="mobile-input" placeholder="行 y（从 1 开始）" />
           </div>
-          <button class="mobile-button green mt-2 w-full" @click="placePlant">放置植物</button>
+          <button class="mobile-button green mt-2 w-full" :disabled="!isConnected || pending.place_plant || !placeForm.plantName.trim()" @click="placePlant">{{ pending.place_plant ? '等待回包' : '放置植物' }}</button>
         </div>
         <div class="rounded border border-gray-800 bg-gray-950 p-3">
           <h2 class="mb-2 text-sm font-semibold">生成僵尸</h2>
-          <input v-model="placeForm.zombieName" class="mobile-input" list="card-list" placeholder="僵尸名" />
+          <OverlayCardPicker v-model="placeForm.zombieName" :cards="zombies" empty-text="僵尸列表尚未就绪" />
           <div class="mt-2 grid grid-cols-2 gap-2">
-            <input v-model="placeForm.zombieLine" inputmode="numeric" class="mobile-input" placeholder="行 line" />
+            <input v-model="placeForm.zombieLine" type="number" inputmode="numeric" min="1" max="9" class="mobile-input" placeholder="行 line（从 1 开始）" />
             <input v-model="placeForm.zombieOffset" inputmode="decimal" class="mobile-input" placeholder="偏移 可空" />
           </div>
-          <button class="mobile-button red mt-2 w-full" @click="placeZombie">生成僵尸</button>
+          <button class="mobile-button red mt-2 w-full" :disabled="!isConnected || pending.place_zombie || !placeForm.zombieName.trim()" @click="placeZombie">{{ pending.place_zombie ? '等待回包' : '生成僵尸' }}</button>
         </div>
       </section>
 
       <section v-else-if="selectedTab === 'unlock'" class="rounded-lg border border-gray-800 bg-gray-900 p-3">
         <div class="grid grid-cols-2 gap-2">
-          <button class="mobile-button blue" @click="runCommand('unlock_cards', { cmd: 'unlock_all_cards' })">解锁卡片</button>
-          <button class="mobile-button blue" @click="runCommand('unlock_costumes', { cmd: 'unlock_all_costumes' })">解锁装扮</button>
-          <button class="mobile-button blue" @click="runCommand('unlock_levels', { cmd: 'unlock_all_levels' })">解锁关卡</button>
-          <button class="mobile-button warn" @click="runCommand('daily_done', { cmd: 'complete_all_daily_challenges' })">完成已加载每日挑战</button>
+          <button
+            class="mobile-button red"
+            :disabled="!isConnected || pending.unlock_cards"
+            @pointerdown.prevent="beginHeldCommand('unlock_cards', { cmd: 'unlock_all_cards' })"
+            @pointerup.prevent="cancelHeldAction"
+            @pointercancel="cancelHeldAction"
+            @pointerleave="cancelHeldAction"
+          >{{ pending.unlock_cards ? '等待回包' : holdingActionId === 'unlock_cards' ? '继续按住' : '按住解锁卡片' }}</button>
+          <button
+            class="mobile-button red"
+            :disabled="!isConnected || pending.unlock_costumes"
+            @pointerdown.prevent="beginHeldCommand('unlock_costumes', { cmd: 'unlock_all_costumes' })"
+            @pointerup.prevent="cancelHeldAction"
+            @pointercancel="cancelHeldAction"
+            @pointerleave="cancelHeldAction"
+          >{{ pending.unlock_costumes ? '等待回包' : holdingActionId === 'unlock_costumes' ? '继续按住' : '按住解锁装扮' }}</button>
+          <button
+            class="mobile-button red"
+            :disabled="!isConnected || pending.unlock_levels"
+            @pointerdown.prevent="beginHeldCommand('unlock_levels', { cmd: 'unlock_all_levels' })"
+            @pointerup.prevent="cancelHeldAction"
+            @pointercancel="cancelHeldAction"
+            @pointerleave="cancelHeldAction"
+          >{{ pending.unlock_levels ? '等待回包' : holdingActionId === 'unlock_levels' ? '继续按住' : '按住解锁关卡' }}</button>
+          <button
+            class="mobile-button warn"
+            :disabled="!isConnected || pending.daily_done"
+            @pointerdown.prevent="beginHeldCommand('daily_done', { cmd: 'complete_all_daily_challenges' })"
+            @pointerup.prevent="cancelHeldAction"
+            @pointercancel="cancelHeldAction"
+            @pointerleave="cancelHeldAction"
+          >{{ pending.daily_done ? '等待回包' : holdingActionId === 'daily_done' ? '继续按住' : '按住完成每日挑战' }}</button>
         </div>
       </section>
 
@@ -1074,22 +1401,44 @@ function vibrate(ms: number) {
             <option value="zombies">僵尸配置</option>
             <option value="projectiles">射弹配置</option>
           </select>
-          <button class="mobile-button gray" @click="queryConfig">查询 {{ configCount }}</button>
+          <button class="mobile-button gray" :disabled="!isConnected" @click="queryConfig">查询 {{ configCount }}</button>
         </div>
         <input v-model="configForm.name" class="mobile-input" placeholder="目标 name；留空则批量" />
         <textarea v-model="configForm.props" rows="4" class="mobile-textarea" placeholder='{"cost":1}' />
-        <button class="mobile-button warn w-full" @click="applyConfigModify">应用基础属性修改</button>
+        <button
+          class="mobile-button warn w-full"
+          :disabled="!isConnected || pending.modify_config"
+          @click="applyConfigModifyClick"
+          @pointerdown="beginConfigModify"
+          @pointerup="cancelHeldAction"
+          @pointercancel="cancelHeldAction"
+          @pointerleave="cancelHeldAction"
+        >{{ pending.modify_config ? '等待回包' : holdingActionId === 'modify_config' ? '继续按住' : configForm.name.trim() ? '应用基础属性修改' : '按住应用全部目标' }}</button>
       </section>
 
       <section v-else class="space-y-3 rounded-lg border border-gray-800 bg-gray-900 p-3">
         <div class="grid grid-cols-[1fr_auto] gap-2">
           <input v-model="consoleInput" class="mobile-input" placeholder="/fps" />
-          <button class="mobile-button blue" @click="runConsoleInput">执行</button>
+          <button
+            class="mobile-button red"
+            :disabled="!isConnected || pending.console_execute || !consoleInput.trim()"
+            @pointerdown.prevent="beginConsoleInputHold"
+            @pointerup.prevent="cancelHeldAction"
+            @pointercancel="cancelHeldAction"
+            @pointerleave="cancelHeldAction"
+          >{{ pending.console_execute ? '等待回包' : holdingActionId === 'console_execute' ? '继续按住' : '按住执行' }}</button>
         </div>
         <div>
           <div class="mb-2 flex items-center justify-between">
             <h2 class="text-sm font-semibold text-gray-200">手动 JSON</h2>
-            <button @click="sendManualJson" class="rounded bg-blue-700 px-3 py-1.5 text-xs text-white">发送</button>
+            <button
+              :disabled="!isConnected || pending.manual_json || !manualJson.trim()"
+              class="rounded bg-red-800 px-3 py-1.5 text-xs text-white disabled:opacity-50"
+              @pointerdown.prevent="beginManualJsonHold"
+              @pointerup.prevent="cancelHeldAction"
+              @pointercancel="cancelHeldAction"
+              @pointerleave="cancelHeldAction"
+            >{{ pending.manual_json ? '等待回包' : holdingActionId === 'manual_json' ? '继续按住' : '按住发送' }}</button>
           </div>
           <textarea v-model="manualJson" rows="3" class="mobile-textarea" />
         </div>

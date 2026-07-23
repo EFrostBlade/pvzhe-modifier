@@ -7,6 +7,9 @@ export const webBridge: PlatformBridge = {
   async getAppInfo() {
     return { appVersion: 'web-preview' }
   },
+  async installOrUpdateApp() {
+    return { success: false, message: '浏览器预览模式不支持安装 Android APK' }
+  },
   async getModStatus() {
     return {
       installed: false,
