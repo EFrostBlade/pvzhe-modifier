@@ -1,6 +1,7 @@
 package com.pvzher.wscontrol;
 
 import android.annotation.SuppressLint;
+import android.content.Intent;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.ViewGroup;
@@ -103,8 +104,14 @@ public class MainActivity extends ComponentActivity {
                         message
                 );
             }
+
+            @Override
+            public void onNativeStateChanged() {
+                dispatchNativeStateRefresh();
+            }
         });
         webView.addJavascriptInterface(nativeBridge, "AndroidWsCheat");
+        handleExternalModIntent(getIntent());
 
         setContentView(webView);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -122,6 +129,13 @@ public class MainActivity extends ComponentActivity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleExternalModIntent(intent);
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         // Do not call webView.onPause(): the control page should keep its JS timers
@@ -131,12 +145,37 @@ public class MainActivity extends ComponentActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) {
+        dispatchNativeStateRefresh();
+    }
+
+    @Override
+    @Deprecated
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == NativeBridge.MOD_DIRECTORY_REQUEST_CODE && nativeBridge != null) {
+            nativeBridge.onModStorageDirectoryResult(resultCode, data);
+        } else if (requestCode == NativeBridge.LOCAL_MOD_FILE_REQUEST_CODE && nativeBridge != null) {
+            nativeBridge.onLocalModFileResult(resultCode, data);
+        } else if (requestCode == NativeBridge.MOD_EXPORT_FILE_REQUEST_CODE && nativeBridge != null) {
+            nativeBridge.onModExportFileResult(resultCode, data);
+        }
+    }
+
+    private void handleExternalModIntent(Intent intent) {
+        if (nativeBridge == null || !nativeBridge.handleExternalLocalModIntent(intent)) return;
+        Log.i(TAG, "Received external local PCK intent: " + intent.getAction());
+        dispatchNativeStateRefresh();
+    }
+
+    private void dispatchNativeStateRefresh() {
+        runOnUiThread(() -> {
+            if (webView == null || isDestroyed()) return;
             webView.evaluateJavascript(
-                    "document.dispatchEvent(new Event('visibilitychange'))",
+                    "document.dispatchEvent(new Event('visibilitychange'));"
+                            + "window.dispatchEvent(new Event('wscheat-native-state'))",
                     null
             );
-        }
+        });
     }
 
     private void dispatchNativeResponse(String requestId, String responseJson) {

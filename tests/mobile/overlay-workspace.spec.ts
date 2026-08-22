@@ -21,6 +21,8 @@ const VIEWPORTS = [
 
 interface FakeGameRuntimeOptions {
   holdConnection?: boolean
+  savedTarget?: string
+  reachableHost?: string
 }
 
 async function installFakeGameRuntime(page: Page, options: FakeGameRuntimeOptions = {}) {
@@ -55,6 +57,7 @@ async function installFakeGameRuntime(page: Page, options: FakeGameRuntimeOption
       ready: true,
       changed: false
     }))
+    if (runtimeOptions.savedTarget) localStorage.setItem('pvzhe.wsUrl', runtimeOptions.savedTarget)
     const consoleCommands = [
       { name: 'fps', description: '显示帧率', usage: '/fps', args: [], danger: 'safe', category: 'builtin' },
       {
@@ -75,12 +78,35 @@ async function installFakeGameRuntime(page: Page, options: FakeGameRuntimeOption
     ;(window as any).__wscheatProbeOverrides = {}
     ;(window as any).__wscheatInputFocusEvents = []
     ;(window as any).__wscheatNativeLogCalls = { copy: [], share: [] }
+    ;(window as any).__wscheatSocketUrls = []
+    let notificationQuickAction = 'sun_500'
+    let pendingNotificationQuickActions: string[] = []
+    ;(window as any).__wscheatNativeNotificationQuickActions = { updates: [], reports: [] }
+    ;(window as any).__queueNativeNotificationQuickAction = (actionId: string) => {
+      pendingNotificationQuickActions.push(actionId)
+      window.dispatchEvent(new Event('wscheat:notification-action-pending'))
+    }
 
     ;(window as any).OverlayWsCheat = {
       collapse() {},
       close() {},
       getSettings() { return JSON.stringify({ size: 'normal', opacity: 0.92 }) },
       updateSettings() {},
+      getNotificationQuickAction() {
+        return JSON.stringify({ id: notificationQuickAction, label: '+500 阳光' })
+      },
+      updateNotificationQuickAction(actionId: string) {
+        notificationQuickAction = actionId
+        ;((window as any).__wscheatNativeNotificationQuickActions.updates as string[]).push(actionId)
+      },
+      takeNotificationQuickActions() {
+        const result = pendingNotificationQuickActions
+        pendingNotificationQuickActions = []
+        return JSON.stringify(result)
+      },
+      reportNotificationQuickAction(text: string) {
+        ;((window as any).__wscheatNativeNotificationQuickActions.reports as string[]).push(text)
+      },
       setInputFocus(enabled: boolean) {
         ;((window as any).__wscheatInputFocusEvents as boolean[]).push(enabled)
       },
@@ -89,6 +115,19 @@ async function installFakeGameRuntime(page: Page, options: FakeGameRuntimeOption
         window.dispatchEvent(new CustomEvent('wscheat:window-mode', { detail: windowState }))
       },
       getWindowState() { return JSON.stringify(windowState) },
+      getLanScanTargets() {
+        return JSON.stringify({
+          networks: [{
+            name: 'wlan0',
+            address: '192.168.2.199',
+            netmask: '255.255.255.0',
+            prefixLength: 24,
+            scanPrefix: 30,
+            hosts: ['192.168.2.199']
+          }],
+          hosts: ['192.168.2.199']
+        })
+      },
       copyText(text: string) {
         ;((window as any).__wscheatNativeLogCalls.copy as string[]).push(text)
       },
@@ -112,8 +151,10 @@ async function installFakeGameRuntime(page: Page, options: FakeGameRuntimeOption
 
       constructor(url: string) {
         this.url = url
+        ;((window as any).__wscheatSocketUrls as string[]).push(url)
         ;(window as any).__wscheatSocket = this
         Object.defineProperty(this, '__v_skip', { value: true })
+        if (runtimeOptions.reachableHost && !url.includes(runtimeOptions.reachableHost)) return
         if (runtimeOptions.holdConnection) return
         setTimeout(() => {
           this.readyState = FakeWebSocket.OPEN
@@ -243,6 +284,16 @@ async function installFakeGameRuntime(page: Page, options: FakeGameRuntimeOption
           })
         } else if (cmd === 'compat_probe') {
           this.emit({ cmd, status: 'ok', data: { build_id: 'playwright' } })
+        } else if (cmd === 'conveyor_probe') {
+          this.emit({ cmd, status: 'ok', data: { in_battle: true, feature: { exists: true, running: true, has_spawn: true }, manager: { exists: true } } })
+        } else if (cmd === 'pause_spawn_probe') {
+          this.emit({ cmd, status: 'ok', data: { in_battle: true, controller_exists: true } })
+        } else if (cmd === 'free_seedbank_probe') {
+          this.emit({ cmd, status: 'ok', data: { in_battle: true, config: { exists: true }, seed_bank: { exists: true }, native_debug: { command_manager_exists: true } } })
+        } else if (cmd === 'vase_preview_overlay_probe') {
+          this.emit({ cmd, status: 'ok', data: { mode: 'native_plantern_light', native_path_used: true, enabled: false } })
+        } else if (cmd === 'instant_win_probe') {
+          this.emit({ cmd, status: 'ok', data: { in_battle: true, process_exists: true, supported: true, can_finish: true, award_create: false } })
         } else if (cmd === 'slot_mutation_probe') {
           this.emit({
             cmd,
@@ -300,6 +351,107 @@ async function expectNoRootOverflow(page: Page) {
   }))
   expect(overflow.width).toBe(0)
 }
+
+test('overlay keeps the saved WS target instead of forcing loopback', async ({ page }) => {
+  await installFakeGameRuntime(page, { savedTarget: 'ws://192.168.2.40:19826/' })
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+
+  const gameSocketUrls = await page.evaluate(() => (
+    ((window as any).__wscheatSocketUrls as string[]).filter(url => url.includes(':19826'))
+  ))
+  expect(gameSocketUrls[0]).toBe('ws://192.168.2.40:19826/')
+  expect(gameSocketUrls).not.toContain('ws://127.0.0.1:19826/')
+})
+
+test('overlay workspace discovers and connects to a LAN WsCheat endpoint', async ({ page }) => {
+  await installFakeGameRuntime(page, {
+    savedTarget: 'ws://192.168.2.250:19826/',
+    reachableHost: '192.168.2.199'
+  })
+  await page.goto('/?overlay=1')
+  await page.getByTitle('取消连接').click()
+  await page.getByTitle('工作台首页').click()
+  await page.locator('.workspace-home-item').filter({ hasText: '悬浮窗设置' }).click()
+
+  await page.getByRole('button', { name: '扫描局域网', exact: true }).click()
+  await expect(page.locator('.workspace-input').first()).toHaveValue('ws://192.168.2.199:19826/')
+  await expect(page.getByText('已发现 WsCheat: ws://192.168.2.199:19826/，正在连接…')).toBeVisible()
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+  expect(await page.evaluate(() => (window as any).__wscheatSocketUrls)).toContain('ws://192.168.2.199:19826/')
+})
+
+test('custom resource presets run from the compact overlay with their saved command', async ({ page }) => {
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+
+  await page.locator('.workspace-home-item').filter({ hasText: '悬浮窗设置' }).click()
+  await page.getByLabel('资源预设命令').selectOption('add_sun')
+  await page.getByLabel('资源预设数值').fill('777')
+  await page.getByTestId('resource-preset-add').click()
+  await expect(page.getByText('已保存资源预设：+777 阳光')).toBeVisible()
+
+  await page.getByTitle('返回紧凑模式').click()
+  await page.getByRole('button', { name: '资源', exact: true }).click()
+  const preset = page.locator('[data-testid^="resource-preset-run-"]')
+  await expect(preset).toHaveText('+777 阳光')
+  await preset.click()
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'add_sun' && request.value === 777).length
+  })).toBe(1)
+})
+
+test('notification quick action is configurable and settles through the overlay WebSocket', async ({ page }) => {
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+
+  await openWorkspace(page, '悬浮窗设置')
+  const notificationActions = page.getByRole('heading', { name: '通知快捷操作' }).locator('..')
+  await notificationActions.getByRole('button', { name: '+50 阳光', exact: true }).click()
+  expect(await page.evaluate(() => (window as any).__wscheatNativeNotificationQuickActions.updates)).toEqual(['sun_50'])
+
+  await page.evaluate(() => (window as any).__queueNativeNotificationQuickAction('sun_500'))
+  await expect.poll(() => page.evaluate(() => (
+    (window as any).__wscheatRequests.some((request: Record<string, unknown>) => (
+      request.cmd === 'add_sun' && request.value === 500
+    ))
+  ))).toBe(true)
+  await expect.poll(() => page.evaluate(() => (
+    (window as any).__wscheatNativeNotificationQuickActions.reports as string[]
+  ))).toContain('+500 阳光：已生效')
+})
+
+test('notification quick action can run a safe custom resource preset', async ({ page }) => {
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+
+  await openWorkspace(page, '悬浮窗设置')
+  await page.getByLabel('资源预设命令').selectOption('add_crystal')
+  await page.getByLabel('资源预设数值').fill('25')
+  await page.getByTestId('resource-preset-add').click()
+
+  const notificationActions = page.getByRole('heading', { name: '通知快捷操作' }).locator('..')
+  await notificationActions.getByRole('button', { name: '+25 水晶', exact: true }).click()
+  const customActionId = await page.evaluate(() => {
+    const updates = (window as any).__wscheatNativeNotificationQuickActions.updates as string[]
+    return updates.at(-1)
+  })
+  expect(customActionId).toMatch(/^resource_preset:/)
+
+  await page.evaluate((actionId: string) => {
+    ;(window as any).__queueNativeNotificationQuickAction(actionId)
+  }, customActionId)
+  await expect.poll(() => page.evaluate(() => (
+    (window as any).__wscheatRequests as Array<Record<string, unknown>>
+  ).some(request => request.cmd === 'add_crystal' && request.value === 25))).toBe(true)
+  await expect.poll(() => page.evaluate(() => (
+    (window as any).__wscheatNativeNotificationQuickActions.reports as string[]
+  ))).toContain('+25 水晶：已生效')
+})
 
 test('large catalogs paginate without losing late search results', async ({ page }) => {
   await page.setViewportSize({ width: 412, height: 915 })
@@ -503,6 +655,153 @@ test('battle controls honor the published no-fail probe', async ({ page }) => {
   await expect(noFail).toContainText('未找到失败保护入口')
 })
 
+test('pause spawn uses the native Wave controller probe before sending writes', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 })
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+  await page.locator('.workspace-home-item').filter({ hasText: '战斗' }).click()
+
+  const pauseSpawn = page.locator('.overlay-toggle').filter({ hasText: '暂停刷怪' })
+  await expect(pauseSpawn).toBeEnabled()
+  await pauseSpawn.click()
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'pause_spawn').length
+  })).toBe(1)
+  const request = await page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.find(item => item.cmd === 'pause_spawn')
+  })
+  expect(request).toEqual({ cmd: 'pause_spawn', enabled: true })
+})
+
+test('conditional battle writes stay locked while a fresh probe is pending', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 })
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+  await page.evaluate(() => {
+    ;(window as any).__wscheatCommandDelays.no_fail_probe = 450
+  })
+  await page.locator('.workspace-home-item').filter({ hasText: '战斗' }).click()
+
+  const noFail = page.locator('.overlay-toggle').filter({ hasText: '不会失败' })
+  await expect(noFail).toBeDisabled()
+  await expect(noFail).toContainText('正在探测当前流程')
+  await expect(noFail).toBeEnabled({ timeout: 1500 })
+  await expect(noFail).toContainText('OFF')
+})
+
+test('battle refresh reruns probes without overlapping the same command', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 })
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+  const baseline = await page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'no_fail_probe').length
+  })
+  await page.evaluate(() => {
+    ;(window as any).__wscheatCommandDelays.no_fail_probe = 450
+  })
+  await page.locator('.workspace-home-item').filter({ hasText: '战斗' }).click()
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'no_fail_probe').length
+  })).toBe(baseline + 1)
+
+  const refresh = page.locator('.workspace-page').getByRole('button', { name: '刷新状态与能力', exact: true })
+  await refresh.click()
+  await refresh.click()
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'no_fail_probe').length
+  }), { timeout: 300 }).toBe(baseline + 1)
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'no_fail_probe').length
+  }), { timeout: 1500 }).toBe(baseline + 2)
+})
+
+test('slot writes stay locked until the current feasibility probe returns', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 })
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+  await page.evaluate(() => {
+    ;(window as any).__wscheatCommandDelays.slot_mutation_probe = 450
+  })
+  await page.locator('.workspace-home-item').filter({ hasText: '卡槽与场地' }).click()
+
+  const replace = page.getByRole('button', { name: '探测中', exact: true }).first()
+  await expect(page.getByText('正在探测卡槽能力')).toBeVisible()
+  await expect(replace).toBeDisabled()
+  await expect(page.getByRole('button', { name: '替换当前卡槽', exact: true })).toBeEnabled({ timeout: 1500 })
+  await expect(page.getByRole('button', { name: '扩至 10 格', exact: true })).toBeEnabled()
+})
+
+test('slot probe serializes a changed target before enabling writes', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 })
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+  const baseline = await page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'slot_mutation_probe').length
+  })
+  await page.evaluate(() => {
+    ;(window as any).__wscheatCommandDelays.slot_mutation_probe = 450
+  })
+  await page.locator('.workspace-home-item').filter({ hasText: '卡槽与场地' }).click()
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'slot_mutation_probe').length
+  })).toBe(baseline + 1)
+
+  await page.locator('.slot-item').filter({ hasText: '槽 1' }).click()
+  await expect(page.getByText('目标已变化，正在重新探测')).toBeVisible()
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'slot_mutation_probe').length
+  }), { timeout: 300 }).toBe(baseline + 1)
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'slot_mutation_probe').length
+  }), { timeout: 1500 }).toBe(baseline + 2)
+  await expect(page.getByRole('button', { name: '替换当前卡槽', exact: true })).toBeEnabled({ timeout: 1500 })
+})
+
+test('slot capability exposes an in-place retry control', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 })
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+  const baseline = await page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'slot_mutation_probe').length
+  })
+  await page.evaluate(() => {
+    ;(window as any).__wscheatCommandDelays.slot_mutation_probe = 450
+  })
+  await page.locator('.workspace-home-item').filter({ hasText: '卡槽与场地' }).click()
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'slot_mutation_probe').length
+  })).toBe(baseline + 1)
+  await expect(page.getByRole('button', { name: '替换当前卡槽', exact: true })).toBeEnabled({ timeout: 1500 })
+
+  const retry = page.getByTitle('重新探测卡槽能力')
+  await expect(retry).toBeEnabled()
+  await retry.click()
+  await expect(retry).toBeDisabled()
+  await expect.poll(async () => page.evaluate(() => {
+    const requests = (window as any).__wscheatRequests as Array<Record<string, unknown>>
+    return requests.filter(request => request.cmd === 'slot_mutation_probe').length
+  })).toBe(baseline + 2)
+  await expect(retry).toBeEnabled({ timeout: 1500 })
+})
+
 test('slot writes honor replacement and expansion feasibility', async ({ page }) => {
   await page.setViewportSize({ width: 412, height: 915 })
   await installFakeGameRuntime(page)
@@ -526,6 +825,64 @@ test('slot writes honor replacement and expansion feasibility', async ({ page })
   await expect(page.getByText('当前流程不支持卡槽替换或扩槽')).toBeVisible()
   await expect(page.getByRole('button', { name: '替换当前卡槽', exact: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: '扩至 10 格', exact: true })).toBeDisabled()
+})
+
+test('battle controls follow the Mod probe response contracts', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 })
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+  await page.evaluate(() => {
+    ;(window as any).__wscheatProbeOverrides.vase_preview_overlay_probe = {
+      cmd: 'vase_preview_overlay_probe',
+      status: 'ok',
+      data: { mode: 'native_plantern_light', native_path_used: true, enabled: false }
+    }
+    ;(window as any).__wscheatProbeOverrides.instant_win_probe = {
+      cmd: 'instant_win_probe',
+      status: 'ok',
+      data: { supported: true, can_finish: false, award_create: false }
+    }
+  })
+  await page.locator('.workspace-home-item').filter({ hasText: '战斗' }).click()
+
+  const vase = page.locator('.overlay-toggle').filter({ hasText: '固定内容花瓶预览' })
+  await expect(vase).toBeEnabled()
+  const instantWin = page.getByRole('button', { name: '当前仍有待处理战斗操作', exact: true })
+  await expect(instantWin).toBeDisabled()
+})
+
+test('compact battle exposes direct win with the same hold guard', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 340, height: 430 })
+  await installFakeGameRuntime(page)
+  await page.goto('/?overlay=1')
+  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
+  await page.evaluate(() => (window as any).OverlayWsCheat.setWindowMode('compact'))
+  const quickInstantWin = page.locator('.overlay-toggle').filter({ hasText: '直接胜利' })
+  await expect(quickInstantWin).toContainText('按住直接胜利')
+  await page.getByRole('button', { name: '战斗', exact: true }).click()
+
+  const instantWin = page.getByTestId('compact-instant-win')
+  await expect(instantWin).toBeEnabled()
+  await expect(instantWin).toHaveText('按住直接胜利')
+  await expectNoRootOverflow(page)
+  await testInfo.attach('compact-battle-direct-win', {
+    body: await page.screenshot({ animations: 'disabled' }),
+    contentType: 'image/png'
+  })
+  await instantWin.dispatchEvent('pointerdown')
+  await page.waitForTimeout(250)
+  await instantWin.dispatchEvent('pointerup')
+  await page.waitForTimeout(450)
+  expect(await page.evaluate(() => (
+    (window as any).__wscheatRequests as Array<Record<string, unknown>>
+  ).filter(request => request.cmd === 'instant_win').length)).toBe(0)
+
+  await instantWin.dispatchEvent('pointerdown')
+  await page.waitForTimeout(650)
+  await expect.poll(async () => page.evaluate(() => (
+    (window as any).__wscheatRequests as Array<Record<string, unknown>>
+  ).filter(request => request.cmd === 'instant_win').length)).toBe(1)
 })
 
 test('console danger commands require hold and expose pending state', async ({ page }) => {

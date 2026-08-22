@@ -30,9 +30,25 @@ export interface CachedCardCatalog {
   savedAt: number
 }
 
+export type ResourcePresetCommand =
+  | 'add_sun'
+  | 'set_sun'
+  | 'add_coin'
+  | 'add_crystal'
+  | 'set_crystal'
+
+export interface ResourcePreset {
+  id: string
+  command: ResourcePresetCommand
+  value: number
+}
+
 export const QUICK_ACTIONS_STORAGE_KEY = 'pvzhe.mobile.quickActions'
 export const RECENT_CARDS_STORAGE_KEY = 'pvzhe.mobile.recentCards'
 export const CARD_CATALOG_STORAGE_KEY = 'pvzhe.mobile.cardCatalog.v1'
+export const RESOURCE_PRESETS_STORAGE_KEY = 'pvzhe.mobile.resourcePresets.v1'
+export const RESOURCE_PRESET_LIMIT = 8
+export const RESOURCE_PRESET_NOTIFICATION_PREFIX = 'resource_preset:'
 
 export const mobileQuickActionCatalog: MobileQuickActionDefinition[] = [
   { id: 'sun_50', label: '+50 阳光', category: '资源', tone: 'normal', cmd: 'add_sun', payload: { value: 50 } },
@@ -104,6 +120,72 @@ export function buildQuickActionCommand(action: MobileQuickActionDefinition, gam
   return command
 }
 
+export function loadResourcePresets(): ResourcePreset[] {
+  try {
+    const stored = localStorage.getItem(RESOURCE_PRESETS_STORAGE_KEY)
+    const parsed = JSON.parse(stored || '[]') as unknown
+    const presets = normalizeResourcePresets(parsed)
+    if (!Array.isArray(parsed) || JSON.stringify(parsed) !== JSON.stringify(presets)) {
+      localStorage.setItem(RESOURCE_PRESETS_STORAGE_KEY, JSON.stringify(presets))
+    }
+    return presets
+  } catch {
+    return []
+  }
+}
+
+export function saveResourcePresets(values: unknown): ResourcePreset[] {
+  const presets = normalizeResourcePresets(values)
+  localStorage.setItem(RESOURCE_PRESETS_STORAGE_KEY, JSON.stringify(presets))
+  return presets
+}
+
+export function appendResourcePreset(
+  current: ResourcePreset[],
+  command: ResourcePresetCommand,
+  value: number
+): ResourcePreset[] {
+  const normalized = normalizeResourcePreset({
+    id: `${command}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    command,
+    value
+  })
+  if (!normalized) return current
+  return saveResourcePresets([...current, normalized].slice(-RESOURCE_PRESET_LIMIT))
+}
+
+export function removeResourcePreset(current: ResourcePreset[], id: string): ResourcePreset[] {
+  return saveResourcePresets(current.filter(preset => preset.id !== id))
+}
+
+export function resourcePresetLabel(preset: Pick<ResourcePreset, 'command' | 'value'>): string {
+  switch (preset.command) {
+    case 'add_sun': return `${preset.value > 0 ? '+' : ''}${preset.value} 阳光`
+    case 'set_sun': return `阳光=${preset.value}`
+    case 'add_coin': return `+${preset.value} 金币`
+    case 'add_crystal': return `${preset.value > 0 ? '+' : ''}${preset.value} 水晶`
+    case 'set_crystal': return `水晶=${preset.value}`
+  }
+}
+
+export function isNotificationSafeResourcePreset(preset: Pick<ResourcePreset, 'command' | 'value'>): boolean {
+  return preset.value > 0 && (
+    preset.command === 'add_sun'
+    || preset.command === 'add_coin'
+    || preset.command === 'add_crystal'
+  )
+}
+
+export function resourcePresetNotificationId(preset: Pick<ResourcePreset, 'id'>): string {
+  return `${RESOURCE_PRESET_NOTIFICATION_PREFIX}${preset.id}`
+}
+
+export function resourcePresetIdFromNotificationId(actionId: string): string | null {
+  if (!actionId.startsWith(RESOURCE_PRESET_NOTIFICATION_PREFIX)) return null
+  const id = actionId.slice(RESOURCE_PRESET_NOTIFICATION_PREFIX.length)
+  return /^[a-z0-9_-]{1,64}$/i.test(id) ? id : null
+}
+
 export function loadRecentCards(): RecentCard[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(RECENT_CARDS_STORAGE_KEY) || '[]') as unknown
@@ -160,6 +242,43 @@ function uniqueStrings(values: unknown[]) {
     result.push(value)
   }
   return result
+}
+
+function normalizeResourcePresets(value: unknown): ResourcePreset[] {
+  if (!Array.isArray(value)) return []
+  const ids = new Set<string>()
+  const result: ResourcePreset[] = []
+  for (const raw of value) {
+    const preset = normalizeResourcePreset(raw)
+    if (!preset || ids.has(preset.id)) continue
+    ids.add(preset.id)
+    result.push(preset)
+    if (result.length === RESOURCE_PRESET_LIMIT) break
+  }
+  return result
+}
+
+function normalizeResourcePreset(value: unknown): ResourcePreset | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const preset = value as Record<string, unknown>
+  const id = typeof preset.id === 'string' && /^[a-z0-9_-]{1,64}$/i.test(preset.id)
+    ? preset.id
+    : ''
+  const command = isResourcePresetCommand(preset.command) ? preset.command : null
+  const number = Number(preset.value)
+  if (!id || !command || !Number.isSafeInteger(number) || Math.abs(number) > 2_147_483_647) return null
+  if ((command === 'set_sun' || command === 'set_crystal') && number < 0) return null
+  if (command === 'add_coin' && number <= 0) return null
+  if ((command === 'add_sun' || command === 'add_crystal') && number === 0) return null
+  return { id, command, value: number }
+}
+
+function isResourcePresetCommand(value: unknown): value is ResourcePresetCommand {
+  return value === 'add_sun'
+    || value === 'set_sun'
+    || value === 'add_coin'
+    || value === 'add_crystal'
+    || value === 'set_crystal'
 }
 
 function normalizeRecentCard(value: unknown): RecentCard | null {

@@ -43,6 +43,26 @@ public class OverlayNativeBridge {
     }
 
     @JavascriptInterface
+    public String getNotificationQuickAction() {
+        return service.getNotificationQuickActionJson();
+    }
+
+    @JavascriptInterface
+    public void updateNotificationQuickAction(String actionId, String label) {
+        service.updateNotificationQuickActionFromWeb(actionId, label);
+    }
+
+    @JavascriptInterface
+    public String takeNotificationQuickActions() {
+        return service.takeNotificationQuickActionsJson();
+    }
+
+    @JavascriptInterface
+    public void reportNotificationQuickAction(String text) {
+        service.reportNotificationQuickActionFromWeb(text);
+    }
+
+    @JavascriptInterface
     public void setInputFocus(boolean enabled) {
         mainHandler.post(() -> service.setInputFocusFromWeb(enabled));
     }
@@ -55,6 +75,15 @@ public class OverlayNativeBridge {
     @JavascriptInterface
     public String getWindowState() {
         return service.getWindowStateJson();
+    }
+
+    @JavascriptInterface
+    public String getLanScanTargets() {
+        try {
+            return LanScanJson.serialize(LanScanDiscovery.collect()).toString();
+        } catch (JSONException err) {
+            return "{\"networks\":[],\"hosts\":[]}";
+        }
     }
 
     @JavascriptInterface

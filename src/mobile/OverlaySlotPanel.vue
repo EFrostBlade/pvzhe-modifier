@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { RefreshCw } from 'lucide-vue-next'
 import type { CardInfo, SlotInfo } from '@/composables/useGameState'
 import OverlayCardPicker from './OverlayCardPicker.vue'
 import type { RecentCard } from './mobilePreferences'
@@ -39,6 +40,7 @@ const emit = defineEmits<{
   'select-slot': [slot: SlotInfo]
   'select-recent': [card: RecentCard]
   refresh: []
+  probe: []
   'focus-change': [enabled: boolean]
   replace: []
   cost: [value: number]
@@ -94,10 +96,15 @@ const countValue = ref(10)
       @update:model-value="emit('update:cardName', $event)"
       @focus-change="emit('focus-change', $event)"
     />
-    <p class="slot-capability-state" :class="capabilities.checked && (!capabilities.replaceAvailable || !capabilities.countAvailable) ? 'warn' : ''">
-      {{ capabilities.pending ? '正在探测卡槽能力' : capabilities.reason }}
-    </p>
-    <button class="action blue w-full" :disabled="!connected || !activeSlot || !cardName || pending.replace || capabilities.pending || (capabilities.checked && !capabilities.replaceAvailable)" @click="emit('replace')">{{ pending.replace ? '等待回包' : capabilities.pending ? '探测中' : '替换当前卡槽' }}</button>
+    <div class="slot-capability-row">
+      <p class="slot-capability-state" :class="capabilities.checked && (!capabilities.replaceAvailable || !capabilities.countAvailable) ? 'warn' : ''">
+        {{ capabilities.reason }}
+      </p>
+      <button type="button" class="slot-capability-refresh" title="重新探测卡槽能力" aria-label="重新探测卡槽能力" :disabled="!connected || capabilities.pending" @click="emit('probe')">
+        <RefreshCw :size="14" />
+      </button>
+    </div>
+    <button class="action blue w-full" :disabled="!connected || !activeSlot || !cardName || pending.replace || capabilities.pending || !capabilities.checked || !capabilities.replaceAvailable" @click="emit('replace')">{{ pending.replace ? '等待回包' : capabilities.pending || !capabilities.checked ? '探测中' : '替换当前卡槽' }}</button>
     <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
       <button class="action slate" :disabled="!connected || pending.cost" @click="emit('cost', 0)">{{ pending.cost ? '等待回包' : '费用 0' }}</button>
       <button class="action slate" :disabled="!connected || pending.cost" @click="emit('cost', 1)">{{ pending.cost ? '等待回包' : '费用 1' }}</button>
@@ -115,13 +122,13 @@ const countValue = ref(10)
       <button :disabled="!connected || slots.length === 0 || pending.bulkCooldown" @click="emit('bulk-cooldown', cooldownValue)">{{ pending.bulkCooldown ? '等待中' : '全部槽' }}</button>
     </div>
     <div class="grid grid-cols-3 gap-1.5">
-      <button class="action amber" :disabled="!connected || pending.count || capabilities.pending || (capabilities.checked && !capabilities.countAvailable) || slots.length === 0 || slots.length >= 7" @click="emit('count', 7)">{{ pending.count ? '等待回包' : capabilities.pending ? '探测中' : '扩至 7 格' }}</button>
-      <button class="action amber" :disabled="!connected || pending.count || capabilities.pending || (capabilities.checked && !capabilities.countAvailable) || slots.length === 0 || slots.length >= 10" @click="emit('count', 10)">{{ pending.count ? '等待回包' : capabilities.pending ? '探测中' : '扩至 10 格' }}</button>
-      <button class="action amber" :disabled="!connected || pending.count || capabilities.pending || (capabilities.checked && !capabilities.countAvailable) || slots.length === 0 || slots.length >= 16" @click="emit('count', 16)">{{ pending.count ? '等待回包' : capabilities.pending ? '探测中' : '扩至 16 格' }}</button>
+      <button class="action amber" :disabled="!connected || pending.count || capabilities.pending || !capabilities.checked || !capabilities.countAvailable || slots.length === 0 || slots.length >= 7" @click="emit('count', 7)">{{ pending.count ? '等待回包' : capabilities.pending || !capabilities.checked ? '探测中' : '扩至 7 格' }}</button>
+      <button class="action amber" :disabled="!connected || pending.count || capabilities.pending || !capabilities.checked || !capabilities.countAvailable || slots.length === 0 || slots.length >= 10" @click="emit('count', 10)">{{ pending.count ? '等待回包' : capabilities.pending || !capabilities.checked ? '探测中' : '扩至 10 格' }}</button>
+      <button class="action amber" :disabled="!connected || pending.count || capabilities.pending || !capabilities.checked || !capabilities.countAvailable || slots.length === 0 || slots.length >= 16" @click="emit('count', 16)">{{ pending.count ? '等待回包' : capabilities.pending || !capabilities.checked ? '探测中' : '扩至 16 格' }}</button>
     </div>
     <div class="batch-row count-row">
       <label>格数<input v-model.number="countValue" type="number" :min="slots.length + 1" max="16" step="1" /></label>
-      <button :disabled="!connected || pending.count || capabilities.pending || (capabilities.checked && !capabilities.countAvailable) || slots.length === 0 || countValue <= slots.length || countValue > 16" @click="emit('count', countValue)">{{ pending.count ? '等待回包' : capabilities.pending ? '探测中' : '扩展卡槽' }}</button>
+      <button :disabled="!connected || pending.count || capabilities.pending || !capabilities.checked || !capabilities.countAvailable || slots.length === 0 || countValue <= slots.length || countValue > 16" @click="emit('count', countValue)">{{ pending.count ? '等待回包' : capabilities.pending || !capabilities.checked ? '探测中' : '扩展卡槽' }}</button>
     </div>
   </div>
 </template>
@@ -152,8 +159,10 @@ const countValue = ref(10)
 
 .catalog-state span { @apply min-w-0 flex-1; }
 .catalog-state button { @apply shrink-0 rounded bg-slate-800 px-2 py-1 text-slate-300 disabled:opacity-40; }
-.slot-capability-state { @apply rounded-md bg-slate-950 px-2 py-1.5 text-[10px] text-emerald-300; }
+.slot-capability-state { @apply min-w-0 flex-1 rounded-md bg-slate-950 px-2 py-1.5 text-[10px] text-emerald-300; }
 .slot-capability-state.warn { @apply text-amber-300; }
+.slot-capability-row { @apply flex min-w-0 items-stretch gap-1.5; }
+.slot-capability-refresh { @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-slate-800 text-slate-300 disabled:opacity-40; }
 
 .action {
   @apply min-h-11 rounded-lg px-3 py-2 text-sm font-semibold text-white disabled:opacity-40;

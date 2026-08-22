@@ -2,21 +2,28 @@ package com.pvzher.wscontrol;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.StatusBarManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.UriPermission;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 
 import androidx.core.content.FileProvider;
+import androidx.documentfile.provider.DocumentFile;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -30,6 +37,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -42,10 +50,29 @@ import java.util.concurrent.RejectedExecutionException;
 
 public class NativeBridge {
     private static final int STORAGE_PERMISSION_REQUEST_CODE = 19827;
+    private static final int NOTIFICATION_PERMISSION_REQUEST_CODE = 19828;
+    static final int MOD_DIRECTORY_REQUEST_CODE = 19829;
+    static final int LOCAL_MOD_FILE_REQUEST_CODE = 19830;
+    static final int MOD_EXPORT_FILE_REQUEST_CODE = 19831;
     private static final String MOD_DIR = "PVZHybridR/Mods";
     private static final String MOD_FILE = "WsCheat.pck";
+    private static final String MOD_STORAGE_PREFS = "mod_storage";
+    private static final String PREF_SAF_TREE_URI = "saf_tree_uri";
+    private static final String PREF_SAF_SELECTION_MESSAGE = "saf_selection_message";
+    private static final String PREF_LOCAL_MOD_URI = "local_mod_uri";
+    private static final String PREF_LOCAL_MOD_DISPLAY_NAME = "local_mod_display_name";
+    private static final String PREF_LOCAL_MOD_SELECTION_MESSAGE = "local_mod_selection_message";
+    private static final String PREF_LOCAL_MOD_IS_CACHED = "local_mod_is_cached";
+    private static final String EXTERNAL_LOCAL_MOD_DIRECTORY = "external-local-mod";
+    private static final String EXTERNAL_LOCAL_MOD_FILE = "WsCheat-external.pck";
+    private static final String PREF_MOD_EXPORT_STATE = "mod_export_state";
+    private static final String PREF_MOD_EXPORT_MESSAGE = "mod_export_message";
+    private static final String PREF_MOD_EXPORT_FILE_NAME = "mod_export_file_name";
+    private static final String PREF_MOD_EXPORT_SIZE = "mod_export_size";
+    private static final String PREF_MOD_EXPORT_SHA256 = "mod_export_sha256";
     private static final String EDITOR_UPDATE_FILE = "WsCheat-Editor-update.apk";
-    private static final String EDITOR_UPDATE_STAGED_FILE = "WsCheat-Editor-update.tmp.apk";
+    private static final String EDITOR_UPDATE_STAGE_PREFIX = "WsCheat-Editor-update-";
+    private static final String EDITOR_UPDATE_STAGE_SUFFIX = ".tmp.apk";
     private static final String APK_MIME_TYPE = "application/vnd.android.package-archive";
     private static final long UPDATE_CACHE_MS = 30_000;
     private static final String MOD_GAME_PACKAGE = "fbwsgame.PlantsVsZombies";
@@ -61,6 +88,10 @@ public class NativeBridge {
         return thread;
     });
     private volatile boolean closed;
+    private volatile boolean modExportInProgress;
+    private volatile boolean modInstallActive;
+    private volatile boolean modDownloadCancelRequested;
+    private volatile HttpURLConnection activeModDownloadConnection;
     private JSONObject cachedUpdateInfo;
     private long cachedUpdateAt;
 
@@ -74,6 +105,9 @@ public class NativeBridge {
                 long totalBytes,
                 String message
         );
+
+        default void onNativeStateChanged() {
+        }
     }
 
     interface ProgressReporter {
@@ -106,8 +140,30 @@ public class NativeBridge {
                 case "getModStatus":
                     data = getModStatus();
                     break;
+                case "getModBackupStatus":
+                    data = getModBackupStatus();
+                    break;
+                case "getModDownloadResumeStatus":
+                    data = getModDownloadResumeStatus();
+                    break;
                 case "installOrUpdateMod":
                     data = installOrUpdateMod(progress);
+                    break;
+                case "getLocalModSource":
+                    data = getLocalModSource();
+                    break;
+                case "installLocalMod":
+                    data = installLocalMod(progress);
+                    break;
+                case "getModExportStatus":
+                    data = getModExportStatus();
+                    break;
+                case "openModExportFilePicker":
+                    openModExportFilePicker();
+                    data = JSONObject.NULL;
+                    break;
+                case "restoreModBackup":
+                    data = restoreModBackup();
                     break;
                 case "installOrUpdateApp":
                     data = installOrUpdateApp(progress);
@@ -119,12 +175,26 @@ public class NativeBridge {
                     openStoragePermissionSettings();
                     data = JSONObject.NULL;
                     break;
+                case "openModStorageDirectoryPicker":
+                    openModStorageDirectoryPicker();
+                    data = JSONObject.NULL;
+                    break;
+                case "openLocalModFilePicker":
+                    openLocalModFilePicker();
+                    data = JSONObject.NULL;
+                    break;
                 case "checkApkInstallPermission":
                     data = checkApkInstallPermission();
                     break;
                 case "openApkInstallPermissionSettings":
                     openApkInstallPermissionSettings();
                     data = JSONObject.NULL;
+                    break;
+                case "checkNotificationPermission":
+                    data = checkNotificationPermission();
+                    break;
+                case "requestNotificationPermission":
+                    data = requestNotificationPermission();
                     break;
                 case "checkOverlayPermission":
                     data = checkOverlayPermission();
@@ -145,6 +215,9 @@ public class NativeBridge {
                 case "stopOverlay":
                     data = stopOverlay();
                     break;
+                case "requestQuickSettingsTile":
+                    data = requestQuickSettingsTile();
+                    break;
                 case "launchGame":
                     data = launchGame();
                     break;
@@ -158,6 +231,9 @@ public class NativeBridge {
                     break;
                 case "listGamePackages":
                     data = listGamePackages();
+                    break;
+                case "getLanScanTargets":
+                    data = getLanScanTargets();
                     break;
                 default:
                     throw new IllegalArgumentException("未知 NativeBridge 方法: " + method);
@@ -199,6 +275,17 @@ public class NativeBridge {
         }
     }
 
+    /** This must bypass the serial worker so a running HTTP read can be interrupted immediately. */
+    @JavascriptInterface
+    public boolean cancelModInstall() {
+        if (!modInstallActive) return false;
+        HttpURLConnection connection = activeModDownloadConnection;
+        if (connection == null) return false;
+        modDownloadCancelRequested = true;
+        connection.disconnect();
+        return true;
+    }
+
     void close() {
         closed = true;
         worker.shutdownNow();
@@ -231,19 +318,22 @@ public class NativeBridge {
     }
 
     private JSONObject checkStoragePermission() throws JSONException {
-        boolean granted;
-        String mode;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            granted = Environment.isExternalStorageManager();
-            mode = granted ? "manage_all_files" : "none";
-        } else {
-            granted = activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
-            mode = granted ? "manage_all_files" : "none";
-        }
-
         JSONObject data = new JSONObject();
-        data.put("granted", granted);
-        data.put("mode", mode);
+        if (hasDirectModStoragePermission()) {
+            data.put("granted", true);
+            data.put("mode", "manage_all_files");
+            data.put("message", "已授权所有文件访问");
+            return data;
+        }
+        if (getSafModDirectory() != null) {
+            data.put("granted", true);
+            data.put("mode", "saf");
+            data.put("message", "已授权 PVZHybridR/Mods 目录");
+            return data;
+        }
+        data.put("granted", false);
+        data.put("mode", "none");
+        data.put("message", lastSafSelectionMessage());
         return data;
     }
 
@@ -267,6 +357,154 @@ public class NativeBridge {
         });
     }
 
+    private void openModStorageDirectoryPicker() {
+        activity.runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    .addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    .addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+            Uri previous = getSafTreeUri();
+            if (previous != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, previous);
+            }
+            activity.startActivityForResult(intent, MOD_DIRECTORY_REQUEST_CODE);
+        });
+    }
+
+    private void openLocalModFilePicker() {
+        activity.runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    .addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            activity.startActivityForResult(intent, LOCAL_MOD_FILE_REQUEST_CODE);
+        });
+    }
+
+    private void openModExportFilePicker() throws IOException {
+        requireExportableModTarget();
+        modExportInProgress = true;
+        saveModExportStatus("selecting", "请选择当前 PCK 的备份位置", "", 0, "");
+        activity.runOnUiThread(() -> {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/octet-stream")
+                    .putExtra(Intent.EXTRA_TITLE, "WsCheat-backup.pck")
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            if (intent.resolveActivity(activity.getPackageManager()) == null) {
+                modExportInProgress = false;
+                saveModExportStatus("error", "系统文件管理器不支持创建备份文件", "", 0, "");
+                return;
+            }
+            activity.startActivityForResult(intent, MOD_EXPORT_FILE_REQUEST_CODE);
+        });
+    }
+
+    void onModStorageDirectoryResult(int resultCode, Intent data) {
+        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+            saveSafSelectionMessage("已取消 Mod 目录选择");
+            return;
+        }
+        Uri uri = data.getData();
+        String treeDocumentId;
+        try {
+            treeDocumentId = DocumentsContract.getTreeDocumentId(uri);
+        } catch (Exception error) {
+            saveSafSelectionMessage("所选目录不是可持久化的系统目录");
+            return;
+        }
+        if (!SafModDirectory.isExpectedTreeDocumentId(treeDocumentId)) {
+            saveSafSelectionMessage("请选择内部存储/PVZHybridR/Mods 目录");
+            return;
+        }
+
+        int permissionFlags = data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        if ((permissionFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0
+                || (permissionFlags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0) {
+            saveSafSelectionMessage("系统没有授予所选 Mod 目录的读写权限");
+            return;
+        }
+        try {
+            activity.getContentResolver().takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            );
+            Uri previous = getSafTreeUri();
+            storagePreferences().edit()
+                    .putString(PREF_SAF_TREE_URI, uri.toString())
+                    .remove(PREF_SAF_SELECTION_MESSAGE)
+                    .apply();
+            if (previous != null && !previous.equals(uri)) {
+                releaseSafTreePermission(previous);
+            }
+        } catch (SecurityException error) {
+            saveSafSelectionMessage("无法保存所选 Mod 目录权限: " + messageOf(error));
+        }
+    }
+
+    void onLocalModFileResult(int resultCode, Intent data) {
+        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+            saveLocalModSelectionMessage("已取消本地 PCK 选择");
+            return;
+        }
+        selectLocalModFile(data.getData(), data.getFlags());
+    }
+
+    boolean handleExternalLocalModIntent(Intent intent) {
+        if (intent == null) return false;
+        Uri uri = null;
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            uri = intent.getData();
+        } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            Object value = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (value instanceof Uri) uri = (Uri) value;
+        }
+        if (uri == null || !"content".equalsIgnoreCase(uri.getScheme())) return false;
+        selectLocalModFile(uri, intent.getFlags());
+        return true;
+    }
+
+    void onModExportFileResult(int resultCode, Intent data) {
+        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
+            modExportInProgress = false;
+            saveModExportStatus("idle", "已取消 PCK 导出", "", 0, "");
+            return;
+        }
+        int permissionFlags = data.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        if ((permissionFlags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0) {
+            modExportInProgress = false;
+            saveModExportStatus("error", "系统没有授予备份目标的写入权限", "", 0, "");
+            return;
+        }
+
+        Uri destination = data.getData();
+        saveModExportStatus("exporting", "正在导出当前 PCK", "", 0, "");
+        try {
+            worker.execute(() -> {
+                try {
+                    ExportedMod exported = exportCurrentMod(destination);
+                    saveModExportStatus(
+                            "complete",
+                            "PCK 备份已导出并校验完成",
+                            exported.displayName,
+                            exported.size,
+                            exported.sha256
+                    );
+                } catch (Exception error) {
+                    saveModExportStatus("error", "PCK 导出失败: " + messageOf(error), "", 0, "");
+                } finally {
+                    modExportInProgress = false;
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            modExportInProgress = false;
+            saveModExportStatus("error", "NativeBridge 执行队列不可用", "", 0, "");
+        }
+    }
+
     private JSONObject checkApkInstallPermission() throws JSONException {
         boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
                 || activity.getPackageManager().canRequestPackageInstalls();
@@ -282,6 +520,31 @@ public class NativeBridge {
             intent.setData(Uri.parse("package:" + activity.getPackageName()));
             activity.startActivity(intent);
         });
+    }
+
+    private JSONObject checkNotificationPermission() throws JSONException {
+        boolean supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        boolean granted = !supported || activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+        JSONObject data = new JSONObject();
+        data.put("supported", supported);
+        data.put("granted", granted);
+        return data;
+    }
+
+    private JSONObject requestNotificationPermission() throws JSONException {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return result(true, "当前系统不需要通知运行时授权", "");
+        }
+        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) {
+            return result(true, "系统通知已允许", "");
+        }
+        activity.runOnUiThread(() -> activity.requestPermissions(
+                new String[] { Manifest.permission.POST_NOTIFICATIONS },
+                NOTIFICATION_PERMISSION_REQUEST_CODE
+        ));
+        return result(true, "请在系统弹窗允许通知，以使用悬浮窗通知操作", "");
     }
 
     private JSONObject checkOverlayPermission() throws JSONException {
@@ -318,12 +581,7 @@ public class NativeBridge {
             return result(false, "缺少悬浮窗权限", "");
         }
 
-        Intent intent = new Intent(activity, OverlayControlService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            activity.startForegroundService(intent);
-        } else {
-            activity.startService(intent);
-        }
+        OverlayControlService.start(activity);
         return result(true, "悬浮窗已启动", "");
     }
 
@@ -332,32 +590,602 @@ public class NativeBridge {
         return result(true, "悬浮窗已关闭", "");
     }
 
+    private JSONObject requestQuickSettingsTile() throws JSONException {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return result(false, "系统快捷设置需要 Android 7 或更高版本", "");
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return result(false, "Android 7-12 请从系统快捷设置手动添加 WsCheat 悬浮窗", "");
+        }
+        StatusBarManager manager = activity.getSystemService(StatusBarManager.class);
+        if (manager == null) return result(false, "系统快捷设置不可用", "");
+        activity.runOnUiThread(() -> manager.requestAddTileService(
+                new ComponentName(activity, OverlayQuickSettingsTileService.class),
+                activity.getString(R.string.quick_settings_tile_label),
+                Icon.createWithResource(activity, R.drawable.app_icon),
+                command -> activity.runOnUiThread(command),
+                result -> { }
+        ));
+        return result(true, "已请求系统添加 WsCheat 悬浮窗快捷开关", "");
+    }
+
+    private boolean hasDirectModStoragePermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private SharedPreferences storagePreferences() {
+        return activity.getSharedPreferences(MOD_STORAGE_PREFS, Context.MODE_PRIVATE);
+    }
+
+    private String lastSafSelectionMessage() {
+        return storagePreferences().getString(
+                PREF_SAF_SELECTION_MESSAGE,
+                "请选择内部存储/PVZHybridR/Mods 目录，或授予所有文件访问"
+        );
+    }
+
+    private void saveSafSelectionMessage(String message) {
+        storagePreferences().edit().putString(PREF_SAF_SELECTION_MESSAGE, message).apply();
+    }
+
+    private String lastLocalModSelectionMessage() {
+        return storagePreferences().getString(
+                PREF_LOCAL_MOD_SELECTION_MESSAGE,
+                "未选择本地 PCK"
+        );
+    }
+
+    private void saveLocalModSelectionMessage(String message) {
+        storagePreferences().edit().putString(PREF_LOCAL_MOD_SELECTION_MESSAGE, message).apply();
+    }
+
+    private void saveModExportStatus(
+            String state,
+            String message,
+            String displayName,
+            long size,
+            String sha256
+    ) {
+        storagePreferences().edit()
+                .putString(PREF_MOD_EXPORT_STATE, state)
+                .putString(PREF_MOD_EXPORT_MESSAGE, message)
+                .putString(PREF_MOD_EXPORT_FILE_NAME, displayName)
+                .putLong(PREF_MOD_EXPORT_SIZE, size)
+                .putString(PREF_MOD_EXPORT_SHA256, sha256)
+                .apply();
+    }
+
+    private JSONObject getModExportStatus() throws JSONException {
+        SharedPreferences preferences = storagePreferences();
+        String state = preferences.getString(PREF_MOD_EXPORT_STATE, "idle");
+        if (("selecting".equals(state) || "exporting".equals(state)) && !modExportInProgress) {
+            state = "error";
+            saveModExportStatus("error", "上次 PCK 导出未完成，请重试", "", 0, "");
+            preferences = storagePreferences();
+        }
+        JSONObject data = new JSONObject();
+        data.put("state", state);
+        data.put("displayName", preferences.getString(PREF_MOD_EXPORT_FILE_NAME, ""));
+        data.put("size", preferences.getLong(PREF_MOD_EXPORT_SIZE, 0));
+        data.put("sha256", preferences.getString(PREF_MOD_EXPORT_SHA256, ""));
+        data.put("message", preferences.getString(PREF_MOD_EXPORT_MESSAGE, "尚未导出 PCK"));
+        return data;
+    }
+
+    private Uri getSafTreeUri() {
+        String raw = storagePreferences().getString(PREF_SAF_TREE_URI, "");
+        if (raw == null || raw.isEmpty()) return null;
+        try {
+            Uri uri = Uri.parse(raw);
+            if (!SafModDirectory.isExpectedTreeDocumentId(DocumentsContract.getTreeDocumentId(uri))
+                    || !hasPersistedReadWritePermission(uri)) {
+                storagePreferences().edit().remove(PREF_SAF_TREE_URI).apply();
+                return null;
+            }
+            return uri;
+        } catch (Exception ignored) {
+            storagePreferences().edit().remove(PREF_SAF_TREE_URI).apply();
+            return null;
+        }
+    }
+
+    private boolean hasPersistedReadWritePermission(Uri uri) {
+        for (UriPermission permission : activity.getContentResolver().getPersistedUriPermissions()) {
+            if (uri.equals(permission.getUri()) && permission.isReadPermission() && permission.isWritePermission()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Uri getLocalModUri() {
+        String raw = storagePreferences().getString(PREF_LOCAL_MOD_URI, "");
+        return raw == null || raw.isEmpty() ? null : Uri.parse(raw);
+    }
+
+    private boolean hasPersistedReadPermission(Uri uri) {
+        for (UriPermission permission : activity.getContentResolver().getPersistedUriPermissions()) {
+            if (uri.equals(permission.getUri()) && permission.isReadPermission()) return true;
+        }
+        return false;
+    }
+
+    private void releaseSafTreePermission(Uri uri) {
+        try {
+            activity.getContentResolver().releasePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            );
+        } catch (SecurityException ignored) {
+            // The replacement URI remains valid even when an old provider grant was already revoked.
+        }
+    }
+
+    private void releaseLocalModFilePermission(Uri uri) {
+        try {
+            activity.getContentResolver().releasePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+            );
+        } catch (SecurityException ignored) {
+            // A provider can revoke an old document grant before the user changes the selection.
+        }
+    }
+
+    private void clearLocalModSource(String message) {
+        Uri uri = getLocalModUri();
+        boolean cached = storagePreferences().getBoolean(PREF_LOCAL_MOD_IS_CACHED, false);
+        storagePreferences().edit()
+                .remove(PREF_LOCAL_MOD_URI)
+                .remove(PREF_LOCAL_MOD_DISPLAY_NAME)
+                .remove(PREF_LOCAL_MOD_IS_CACHED)
+                .putString(PREF_LOCAL_MOD_SELECTION_MESSAGE, message)
+                .apply();
+        if (cached) clearExternalLocalModCache();
+        if (uri != null) releaseLocalModFilePermission(uri);
+    }
+
+    private LocalModSource getSelectedLocalModSource() {
+        if (storagePreferences().getBoolean(PREF_LOCAL_MOD_IS_CACHED, false)) {
+            String savedName = storagePreferences().getString(PREF_LOCAL_MOD_DISPLAY_NAME, "");
+            File cached = externalLocalModFile();
+            try {
+                if (!cached.isFile() || !PckFileValidator.isGodotPack(cached)) {
+                    throw new IOException("缓存副本已失效");
+                }
+                String displayName = savedName == null || savedName.trim().isEmpty()
+                        ? EXTERNAL_LOCAL_MOD_FILE
+                        : savedName;
+                return LocalModSource.cached(cached, displayName);
+            } catch (Exception error) {
+                clearLocalModSource("本地 PCK 缓存不可用，请重新选择: " + messageOf(error));
+                return null;
+            }
+        }
+
+        Uri uri = getLocalModUri();
+        if (uri == null) return null;
+        if (!hasPersistedReadPermission(uri)) {
+            clearLocalModSource("本地 PCK 读取权限已失效，请重新选择");
+            return null;
+        }
+        String savedName = storagePreferences().getString(PREF_LOCAL_MOD_DISPLAY_NAME, "");
+        try {
+            return inspectLocalModSource(uri, savedName);
+        } catch (Exception error) {
+            clearLocalModSource("本地 PCK 不可用，请重新选择: " + messageOf(error));
+            return null;
+        }
+    }
+
+    private void selectLocalModFile(Uri uri, int intentFlags) {
+        int permissionFlags = intentFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        if ((permissionFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) {
+            saveLocalModSelectionMessage("系统没有授予本地 PCK 的读取权限");
+            return;
+        }
+
+        try {
+            LocalModSource source = inspectLocalModSource(uri, "");
+            boolean persisted = false;
+            if ((intentFlags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
+                try {
+                    activity.getContentResolver().takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    );
+                    persisted = true;
+                } catch (SecurityException ignored) {
+                    // Some file managers only provide a one-shot grant. Cache a validated copy instead.
+                }
+            }
+            if (persisted) {
+                savePersistedLocalModSource(source);
+                responseSink.onNativeStateChanged();
+            } else {
+                clearLocalModSource("正在从系统文件管理器导入本地 PCK");
+                worker.execute(() -> {
+                    try {
+                        cacheExternalLocalModSource(source);
+                    } catch (Exception error) {
+                        saveLocalModSelectionMessage("无法导入本地 PCK: " + messageOf(error));
+                    } finally {
+                        responseSink.onNativeStateChanged();
+                    }
+                });
+            }
+        } catch (RejectedExecutionException error) {
+            saveLocalModSelectionMessage("NativeBridge 执行队列不可用");
+            responseSink.onNativeStateChanged();
+        } catch (Exception error) {
+            saveLocalModSelectionMessage("无法使用所选本地 PCK: " + messageOf(error));
+            responseSink.onNativeStateChanged();
+        }
+    }
+
+    private void savePersistedLocalModSource(LocalModSource source) {
+        Uri previous = getLocalModUri();
+        clearExternalLocalModCache();
+        storagePreferences().edit()
+                .putString(PREF_LOCAL_MOD_URI, source.uri.toString())
+                .putString(PREF_LOCAL_MOD_DISPLAY_NAME, source.displayName)
+                .remove(PREF_LOCAL_MOD_IS_CACHED)
+                .remove(PREF_LOCAL_MOD_SELECTION_MESSAGE)
+                .apply();
+        if (previous != null && !previous.equals(source.uri)) {
+            releaseLocalModFilePermission(previous);
+        }
+    }
+
+    private void cacheExternalLocalModSource(LocalModSource source) throws IOException {
+        File destination = externalLocalModFile();
+        File directory = destination.getParentFile();
+        if (directory == null || (!directory.isDirectory() && !directory.mkdirs())) {
+            throw new IOException("无法创建本地 PCK 临时目录");
+        }
+        File pending = new File(directory, destination.getName() + ".tmp");
+        try {
+            copyUriToFile(source.uri, source.size, pending, null, source.displayName);
+            if (!PckFileValidator.isGodotPack(pending)) {
+                throw new IOException("缓存副本不是有效的 Godot PCK");
+            }
+            if (destination.exists() && !destination.delete()) {
+                throw new IOException("无法替换旧本地 PCK 缓存");
+            }
+            if (!pending.renameTo(destination)) {
+                throw new IOException("无法写入本地 PCK 缓存");
+            }
+        } catch (Exception error) {
+            //noinspection ResultOfMethodCallIgnored
+            pending.delete();
+            throw error;
+        }
+
+        Uri previous = getLocalModUri();
+        storagePreferences().edit()
+                .remove(PREF_LOCAL_MOD_URI)
+                .putString(PREF_LOCAL_MOD_DISPLAY_NAME, source.displayName)
+                .putBoolean(PREF_LOCAL_MOD_IS_CACHED, true)
+                .remove(PREF_LOCAL_MOD_SELECTION_MESSAGE)
+                .apply();
+        if (previous != null) releaseLocalModFilePermission(previous);
+    }
+
+    private File externalLocalModFile() {
+        return new File(
+                new File(activity.getCacheDir(), EXTERNAL_LOCAL_MOD_DIRECTORY),
+                EXTERNAL_LOCAL_MOD_FILE
+        );
+    }
+
+    private void clearExternalLocalModCache() {
+        File cached = externalLocalModFile();
+        if (cached.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            cached.delete();
+        }
+        File pending = new File(cached.getParentFile(), cached.getName() + ".tmp");
+        if (pending.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            pending.delete();
+        }
+    }
+
+    private LocalModSource inspectLocalModSource(Uri uri, String savedName) throws IOException {
+        DocumentFile file = DocumentFile.fromSingleUri(activity, uri);
+        if (file == null || !file.exists() || !file.isFile() || !file.canRead()) {
+            throw new IOException("所选文件不可读取");
+        }
+        String displayName = file.getName();
+        if ((displayName == null || displayName.trim().isEmpty()) && savedName != null) {
+            displayName = savedName;
+        }
+        if (!PckFileValidator.hasPckExtension(displayName)) {
+            throw new IOException("所选文件不是 .pck");
+        }
+        InputStream raw = activity.getContentResolver().openInputStream(uri);
+        if (raw == null) throw new IOException("无法读取本地 PCK");
+        try (InputStream input = new BufferedInputStream(raw)) {
+            if (!PckFileValidator.isGodotPack(input)) {
+                throw new IOException("所选文件不是有效的 Godot PCK");
+            }
+        }
+        return LocalModSource.uri(uri, displayName, file.length());
+    }
+
+    private JSONObject getLocalModSource() throws JSONException {
+        LocalModSource source = getSelectedLocalModSource();
+        JSONObject data = new JSONObject();
+        data.put("selected", source != null);
+        data.put("displayName", source == null ? "" : source.displayName);
+        data.put("size", source == null ? 0 : source.size);
+        data.put("message", source == null
+                ? lastLocalModSelectionMessage()
+                : source.cached
+                    ? "已从系统文件管理器临时导入 " + source.displayName
+                    : "已选择 " + source.displayName);
+        return data;
+    }
+
+    private DocumentFile getSafModDirectory() {
+        Uri uri = getSafTreeUri();
+        if (uri == null) return null;
+        DocumentFile directory = DocumentFile.fromTreeUri(activity, uri);
+        if (directory == null || !directory.exists() || !directory.isDirectory()
+                || !directory.canRead() || !directory.canWrite()) {
+            saveSafSelectionMessage("已选择的 PVZHybridR/Mods 目录不可读写，请重新选择");
+            return null;
+        }
+        return directory;
+    }
+
+    private ModStorageTarget resolveModStorageTarget() {
+        if (hasDirectModStoragePermission()) return ModStorageTarget.direct(getModFile());
+        DocumentFile directory = getSafModDirectory();
+        return directory == null ? null : ModStorageTarget.saf(directory);
+    }
+
+    private DocumentFile findSafModFile(DocumentFile directory) {
+        DocumentFile file = directory.findFile(MOD_FILE);
+        return file != null && file.exists() && file.isFile() ? file : null;
+    }
+
+    private boolean isModInstalled(ModStorageTarget target) {
+        if (target == null) return false;
+        return target.directFile != null
+                ? target.directFile.isFile()
+                : findSafModFile(target.safDirectory) != null;
+    }
+
+    private String sha256(ModStorageTarget target) throws Exception {
+        if (target.directFile != null) return sha256(target.directFile);
+        DocumentFile file = findSafModFile(target.safDirectory);
+        if (file == null) return "";
+        return sha256(file.getUri(), file.length(), null, MOD_FILE);
+    }
+
+    private boolean isGodotPack(DocumentFile file) throws IOException {
+        if (file == null || !file.isFile()) return false;
+        return isGodotPack(file.getUri());
+    }
+
+    private boolean isGodotPack(Uri uri) throws IOException {
+        InputStream raw = activity.getContentResolver().openInputStream(uri);
+        if (raw == null) return false;
+        try (InputStream input = new BufferedInputStream(raw)) {
+            return PckFileValidator.isGodotPack(input);
+        }
+    }
+
+    private boolean isGodotPack(ModStorageTarget target) throws IOException {
+        if (target == null) return false;
+        if (target.directFile != null) return PckFileValidator.isGodotPack(target.directFile);
+        return isGodotPack(findSafModFile(target.safDirectory));
+    }
+
+    private String recoverMissingModTarget(ModStorageTarget target) {
+        if (target == null || isModInstalled(target)) return "";
+        try {
+            if (target.directFile != null) {
+                File backup = ModFileSwap.backupFile(target.directFile);
+                if (backup == null || !backup.exists()) return "";
+                if (!backup.isFile()) return "遗留 Mod 备份不是文件，未自动恢复";
+                if (!PckFileValidator.isGodotPack(backup)) return "遗留 Mod 备份不是有效 Godot PCK，未自动恢复";
+                ModFileSwap.Result result = ModFileSwap.recoverOrphanedBackup(target.directFile);
+                return result.success ? "已从遗留备份恢复上一版本 PCK" : result.message;
+            }
+
+            DocumentFile backup = target.safDirectory.findFile(MOD_FILE + ".bak");
+            if (backup == null || !backup.exists()) return "";
+            if (!backup.isFile()) return "遗留 SAF Mod 备份不是文件，未自动恢复";
+            if (!isGodotPack(backup)) return "遗留 SAF Mod 备份不是有效 Godot PCK，未自动恢复";
+            SafModFileSwap.Result result = SafModFileSwap.recoverOrphanedBackup(target.safDirectory);
+            return result.success ? "已从遗留备份恢复上一版本 PCK" : result.message;
+        } catch (Exception err) {
+            return "恢复遗留 Mod 备份失败: " + messageOf(err);
+        }
+    }
+
+    private ModStorageTarget requireExportableModTarget() throws IOException {
+        ModStorageTarget target = resolveModStorageTarget();
+        if (target == null) throw new IOException(lastSafSelectionMessage());
+        recoverMissingModTarget(target);
+        if (!isModInstalled(target)) throw new IOException("当前 Mod 文件不存在");
+        if (!isGodotPack(target)) throw new IOException("当前 Mod 不是有效的 Godot PCK");
+        return target;
+    }
+
+    private ExportedMod exportCurrentMod(Uri destination) throws Exception {
+        ModStorageTarget target = requireExportableModTarget();
+        String sourceName = MOD_FILE;
+        long sourceSize;
+        InputStream source;
+        if (target.directFile != null) {
+            sourceName = target.directFile.getName();
+            sourceSize = target.directFile.length();
+            source = new FileInputStream(target.directFile);
+        } else {
+            DocumentFile sourceFile = findSafModFile(target.safDirectory);
+            if (sourceFile == null) throw new IOException("当前 SAF Mod 文件不存在");
+            if (sourceFile.getName() != null && !sourceFile.getName().isEmpty()) {
+                sourceName = sourceFile.getName();
+            }
+            sourceSize = sourceFile.length();
+            source = activity.getContentResolver().openInputStream(sourceFile.getUri());
+            if (source == null) throw new IOException("无法读取当前 SAF Mod 文件");
+        }
+
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        long copied = 0;
+        OutputStream rawOutput = activity.getContentResolver().openOutputStream(destination, "w");
+        if (rawOutput == null) {
+            source.close();
+            throw new IOException("无法写入所选备份位置");
+        }
+        try (InputStream input = new BufferedInputStream(source);
+             OutputStream output = new BufferedOutputStream(rawOutput)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
+                digest.update(buffer, 0, read);
+                copied += read;
+            }
+        }
+        if (sourceSize > 0 && copied != sourceSize) {
+            throw new IOException("备份写入长度不匹配");
+        }
+        if (!isGodotPack(destination)) throw new IOException("导出的文件不是有效 Godot PCK");
+
+        DocumentFile outputFile = DocumentFile.fromSingleUri(activity, destination);
+        String outputName = outputFile == null ? "" : outputFile.getName();
+        if (outputName == null || outputName.trim().isEmpty()) outputName = sourceName;
+        String sourceSha256 = hex(digest.digest());
+        String outputSha256 = sha256(destination, copied, null, outputName);
+        if (!sourceSha256.equalsIgnoreCase(outputSha256)) {
+            throw new IOException("导出文件 SHA256 校验失败");
+        }
+        return new ExportedMod(outputName, copied, outputSha256);
+    }
+
+    private static final class LocalModSource {
+        final Uri uri;
+        final File cachedFile;
+        final String displayName;
+        final long size;
+        final boolean cached;
+
+        private LocalModSource(Uri uri, File cachedFile, String displayName, long size, boolean cached) {
+            this.uri = uri;
+            this.cachedFile = cachedFile;
+            this.displayName = displayName;
+            this.size = size;
+            this.cached = cached;
+        }
+
+        static LocalModSource uri(Uri uri, String displayName, long size) {
+            return new LocalModSource(uri, null, displayName, size, false);
+        }
+
+        static LocalModSource cached(File file, String displayName) {
+            return new LocalModSource(null, file, displayName, file.length(), true);
+        }
+    }
+
+    private static final class ExportedMod {
+        final String displayName;
+        final long size;
+        final String sha256;
+
+        ExportedMod(String displayName, long size, String sha256) {
+            this.displayName = displayName;
+            this.size = size;
+            this.sha256 = sha256;
+        }
+    }
+
+    private static final class ModStorageTarget {
+        final File directFile;
+        final DocumentFile safDirectory;
+
+        private ModStorageTarget(File directFile, DocumentFile safDirectory) {
+            this.directFile = directFile;
+            this.safDirectory = safDirectory;
+        }
+
+        static ModStorageTarget direct(File file) {
+            return new ModStorageTarget(file, null);
+        }
+
+        static ModStorageTarget saf(DocumentFile directory) {
+            return new ModStorageTarget(null, directory);
+        }
+
+        String displayPath() {
+            return directFile == null ? SafModDirectory.DISPLAY_PATH : directFile.getAbsolutePath();
+        }
+
+        String mode() {
+            return directFile == null ? "saf" : "manage_all_files";
+        }
+    }
+
     private JSONObject getModStatus() throws Exception {
-        File target = getModFile();
-        boolean installed = target.isFile();
-        String localSha = installed ? sha256(target) : "";
+        ModStorageTarget target = resolveModStorageTarget();
+        String recoveryMessage = recoverMissingModTarget(target);
+        boolean filePresent = isModInstalled(target);
+        boolean installed = false;
+        String integrity = filePresent ? "invalid" : "missing";
+        String integrityMessage = "";
+        if (filePresent) {
+            try {
+                installed = isGodotPack(target);
+                integrity = installed ? "valid" : "invalid";
+            } catch (Exception err) {
+                integrity = "unreadable";
+                integrityMessage = messageOf(err);
+            }
+        }
+        String localSha = installed && target != null ? sha256(target) : "";
         ModPackage latest = null;
-        String message;
+        String updateError = "";
 
         try {
             latest = resolveLatestModPackage();
-            if (!installed) {
-                message = "尚未安装 " + target.getAbsolutePath();
-            } else if (!latest.sha256.isEmpty() && !latest.sha256.equalsIgnoreCase(localSha)) {
-                message = "本地 Mod 与服务端版本不一致";
-            } else {
-                message = "Mod 文件已安装";
-            }
         } catch (Exception err) {
-            message = installed
-                    ? "Mod 文件已安装；更新信息获取失败: " + err.getMessage()
-                    : "未安装；更新信息获取失败: " + err.getMessage();
+            updateError = messageOf(err);
         }
+
+        String message;
+        if (!filePresent) {
+            message = target == null
+                    ? lastSafSelectionMessage()
+                    : "尚未安装 " + target.displayPath();
+        } else if (!installed) {
+            message = "unreadable".equals(integrity)
+                    ? "无法读取现有 PCK: " + integrityMessage
+                    : "现有文件不是有效的 Godot PCK；请重新安装或恢复上一版";
+        } else if (latest != null && !latest.sha256.isEmpty() && !latest.sha256.equalsIgnoreCase(localSha)) {
+            message = "本地 Mod 与服务端版本不一致";
+        } else {
+            message = "Mod 文件已安装并通过 PCK 头部校验";
+        }
+        if (!updateError.isEmpty()) {
+            message += "；更新信息获取失败: " + updateError;
+        }
+        if (!recoveryMessage.isEmpty()) message = recoveryMessage + "；" + message;
 
         JSONObject data = new JSONObject();
         data.put("installed", installed);
+        data.put("filePresent", filePresent);
+        data.put("integrity", integrity);
         data.put("active", false);
-        data.put("path", target.getAbsolutePath());
+        data.put("path", target == null ? SafModDirectory.DISPLAY_PATH : target.displayPath());
+        data.put("storageMode", target == null ? "none" : target.mode());
         data.put("version", latest == null ? "" : latest.version);
         data.put("activeVersion", "");
         data.put("sha256", localSha);
@@ -366,14 +1194,104 @@ public class NativeBridge {
         return data;
     }
 
-    private JSONObject installOrUpdateMod(ProgressReporter progress) throws Exception {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            return result(false, "缺少所有文件访问权限，无法写入 " + getModFile().getAbsolutePath(), "");
+    private JSONObject getModBackupStatus() throws Exception {
+        ModStorageTarget target = resolveModStorageTarget();
+        JSONObject data = new JSONObject();
+        data.put("available", false);
+        if (target == null) {
+            data.put("message", lastSafSelectionMessage());
+            return data;
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R
-                && activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED) {
-            return result(false, "缺少存储权限，无法写入 " + getModFile().getAbsolutePath(), "");
+        if (!isModInstalled(target)) {
+            data.put("message", "当前 Mod 文件不存在，无法回退");
+            return data;
+        }
+
+        try {
+            if (target.directFile != null) {
+                File backup = ModFileSwap.backupFile(target.directFile);
+                if (backup == null || !backup.isFile()) {
+                    data.put("message", "没有可恢复的上一版本 PCK");
+                    return data;
+                }
+                if (!PckFileValidator.isGodotPack(backup)) {
+                    data.put("message", "上一版本 PCK 校验失败，无法回退");
+                    return data;
+                }
+            } else {
+                DocumentFile backup = SafModFileSwap.findBackup(target.safDirectory);
+                if (backup == null) {
+                    data.put("message", "没有可恢复的上一版本 PCK");
+                    return data;
+                }
+                if (!isGodotPack(backup)) {
+                    data.put("message", "上一版本 PCK 校验失败，无法回退");
+                    return data;
+                }
+            }
+        } catch (Exception err) {
+            data.put("message", "无法读取上一版本 PCK: " + messageOf(err));
+            return data;
+        }
+        data.put("available", true);
+        data.put("message", "已保留上一版本 PCK，可按住恢复");
+        return data;
+    }
+
+    private JSONObject getModDownloadResumeStatus() throws Exception {
+        JSONObject data = new JSONObject();
+        data.put("available", false);
+        data.put("downloadedBytes", 0);
+        data.put("version", "");
+
+        ModStorageTarget target = resolveModStorageTarget();
+        if (target == null) {
+            data.put("message", lastSafSelectionMessage());
+            return data;
+        }
+
+        ModPackage latest;
+        try {
+            latest = resolveLatestModPackage();
+        } catch (Exception error) {
+            data.put("message", "无法检查下载续传状态: " + messageOf(error));
+            return data;
+        }
+        data.put("version", latest.version);
+        if (latest.url.isEmpty() || latest.sha256.isEmpty()) {
+            data.put("message", "服务端未提供可验证的 PCK 下载信息");
+            return data;
+        }
+
+        File staging = modStagingFile(target);
+        if (staging != null && ModDownloadResume.canResume(staging, latest.url, latest.sha256)) {
+            data.put("available", true);
+            data.put("downloadedBytes", staging.length());
+            data.put("message", "已保留同版本 PCK 暂存，可继续下载");
+            return data;
+        }
+        data.put("message", "没有可继续的 PCK 下载");
+        return data;
+    }
+
+    private JSONObject installOrUpdateMod(ProgressReporter progress) throws Exception {
+        modInstallActive = true;
+        modDownloadCancelRequested = false;
+        try {
+            return installOrUpdateModInternal(progress);
+        } catch (DownloadCancelledException error) {
+            return result(false, error.getMessage(), "");
+        } finally {
+            activeModDownloadConnection = null;
+            modDownloadCancelRequested = false;
+            modInstallActive = false;
+        }
+    }
+
+    private JSONObject installOrUpdateModInternal(ProgressReporter progress) throws Exception {
+        ModStorageTarget target = resolveModStorageTarget();
+        if (target == null) {
+            return result(false, lastSafSelectionMessage(), "");
         }
 
         reportProgress(progress, "preparing", 0, -1, "正在获取 Mod 更新信息");
@@ -385,37 +1303,166 @@ public class NativeBridge {
             return result(false, "服务端未提供 WsCheat.pck SHA256，拒绝安装", "");
         }
 
-        File target = getModFile();
-        File dir = target.getParentFile();
-        if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) {
-            return result(false, "无法创建目录: " + (dir == null ? "" : dir.getAbsolutePath()), "");
+        File temp = prepareModStagingFile(target, true);
+        if (temp == null) {
+            return result(false, "无法创建 Mod 暂存文件", "");
         }
-
-        File temp = new File(dir, MOD_FILE + ".tmp");
+        if (!ModDownloadResume.canResume(temp, mod.url, mod.sha256)) {
+            ModDownloadResume.discard(temp);
+        }
+        ModDownloadResume.begin(temp, mod.url, mod.sha256);
         try {
-            downloadToFile(mod.url, temp, progress, "WsCheat.pck");
+            downloadToFile(mod.url, temp, progress, "WsCheat.pck", true);
+        } catch (IOException error) {
+            // Keep only a package-identified partial download so the next update can resume it.
+            throw error;
+        }
+        try {
+            if (!PckFileValidator.isGodotPack(temp)) {
+                ModDownloadResume.discard(temp);
+                return result(false, "下载文件不是有效的 Godot PCK，已保留旧文件", "");
+            }
+            String tempSha = sha256(temp, progress, "WsCheat.pck");
+            if (!mod.sha256.equalsIgnoreCase(tempSha)) {
+                ModDownloadResume.discard(temp);
+                return result(false, "校验失败，已保留旧文件。期望 " + mod.sha256 + "，实际 " + tempSha, tempSha);
+            }
+            ModDownloadResume.clearMetadata(temp);
+            return replaceVerifiedMod(target, temp, tempSha, progress);
+        } catch (Exception err) {
+            ModDownloadResume.discard(temp);
+            throw err;
+        }
+    }
+
+    private JSONObject installLocalMod(ProgressReporter progress) throws Exception {
+        ModStorageTarget target = resolveModStorageTarget();
+        if (target == null) return result(false, lastSafSelectionMessage(), "");
+        LocalModSource source = getSelectedLocalModSource();
+        if (source == null) return result(false, lastLocalModSelectionMessage(), "");
+
+        File temp = prepareModStagingFile(target);
+        if (temp == null) return result(false, "无法创建 Mod 暂存文件", "");
+        try {
+            if (source.cached) {
+                copyFileToFile(source.cachedFile, temp, progress, source.displayName);
+            } else {
+                copyUriToFile(source.uri, source.size, temp, progress, source.displayName);
+            }
+            if (!PckFileValidator.isGodotPack(temp)) {
+                //noinspection ResultOfMethodCallIgnored
+                temp.delete();
+                return result(false, "本地文件不是有效的 Godot PCK，已保留旧文件", "");
+            }
+            String tempSha = sha256(temp, progress, source.displayName);
+            JSONObject result = replaceVerifiedMod(target, temp, tempSha, progress);
+            if (result.optBoolean("success", false)) {
+                clearLocalModSource("本地 PCK 已安装");
+            }
+            return result;
         } catch (Exception err) {
             //noinspection ResultOfMethodCallIgnored
             temp.delete();
             throw err;
         }
-        String tempSha = sha256(temp, progress, "WsCheat.pck");
-        if (!mod.sha256.equalsIgnoreCase(tempSha)) {
-            //noinspection ResultOfMethodCallIgnored
-            temp.delete();
-            return result(false, "校验失败，已保留旧文件。期望 " + mod.sha256 + "，实际 " + tempSha, tempSha);
+    }
+
+    private JSONObject restoreModBackup() throws Exception {
+        ModStorageTarget target = resolveModStorageTarget();
+        if (target == null) return result(false, lastSafSelectionMessage(), "");
+        if (!isModInstalled(target)) return result(false, "当前 Mod 文件不存在，无法回退", "");
+
+        if (target.directFile != null) {
+            File backup = ModFileSwap.backupFile(target.directFile);
+            if (backup == null || !PckFileValidator.isGodotPack(backup)) {
+                return result(false, "上一版本 PCK 不可用，无法回退", "");
+            }
+            ModFileSwap.Result swap = ModFileSwap.swapWithBackup(target.directFile);
+            if (!swap.success) return result(false, swap.message + ": " + target.displayPath(), "");
+            if (!PckFileValidator.isGodotPack(target.directFile)) {
+                return result(false, "回退后 PCK 校验失败，请重新安装 Mod", "");
+            }
+            String restoredSha = sha256(target.directFile);
+            return result(true, "已恢复上一版本 PCK；完全退出并重新启动游戏后生效", restoredSha);
         }
 
+        DocumentFile backup = SafModFileSwap.findBackup(target.safDirectory);
+        if (backup == null || !isGodotPack(backup)) {
+            return result(false, "上一版本 PCK 不可用，无法回退", "");
+        }
+        SafModFileSwap.Result swap = SafModFileSwap.swapWithBackup(target.safDirectory);
+        if (!swap.success) return result(false, swap.message + ": " + target.displayPath(), "");
+        DocumentFile restored = findSafModFile(target.safDirectory);
+        if (restored == null || !isGodotPack(restored)) {
+            return result(false, "回退后 PCK 校验失败，请重新安装 Mod", "");
+        }
+        String restoredSha = sha256(restored.getUri(), restored.length(), null, MOD_FILE);
+        return result(true, "已恢复上一版本 PCK；完全退出并重新启动游戏后生效", restoredSha);
+    }
+
+    private JSONObject replaceVerifiedMod(
+            ModStorageTarget target,
+            File temp,
+            String verifiedSha256,
+            ProgressReporter progress
+    ) throws Exception {
         reportProgress(progress, "installing", temp.length(), temp.length(), "正在替换 Mod 文件");
-        ModFileSwap.Result swap = ModFileSwap.replace(temp, target);
-        if (!swap.success) {
-            //noinspection ResultOfMethodCallIgnored
-            temp.delete();
-            return result(false, swap.message + ": " + target.getAbsolutePath(), tempSha);
+        if (target.directFile != null) {
+            ModFileSwap.Result swap = ModFileSwap.replace(temp, target.directFile);
+            if (!swap.success) {
+                //noinspection ResultOfMethodCallIgnored
+                temp.delete();
+                return result(false, swap.message + ": " + target.displayPath(), verifiedSha256);
+            }
+            reportProgress(progress, "complete", target.directFile.length(), target.directFile.length(), "WsCheat.pck 安装完成");
+            return result(true, "WsCheat.pck 已安装到 " + target.displayPath(), verifiedSha256);
         }
 
-        reportProgress(progress, "complete", target.length(), target.length(), "WsCheat.pck 安装完成");
-        return result(true, "WsCheat.pck 已安装到 " + target.getAbsolutePath(), tempSha);
+        SafModFileSwap.Result swap = SafModFileSwap.replace(
+                activity.getContentResolver(),
+                target.safDirectory,
+                temp,
+                verifiedSha256
+        );
+        //noinspection ResultOfMethodCallIgnored
+        temp.delete();
+        if (!swap.success) {
+            return result(false, swap.message + ": " + target.displayPath(), swap.sha256);
+        }
+        DocumentFile installed = findSafModFile(target.safDirectory);
+        if (installed == null) {
+            return result(false, "SAF 替换后找不到 Mod 文件: " + target.displayPath(), swap.sha256);
+        }
+        reportProgress(progress, "complete", installed.length(), installed.length(), "WsCheat.pck 安装完成");
+        return result(true, "WsCheat.pck 已安装到 " + target.displayPath(), swap.sha256);
+    }
+
+    private File prepareModStagingFile(ModStorageTarget target) {
+        return prepareModStagingFile(target, false);
+    }
+
+    private File prepareModStagingFile(ModStorageTarget target, boolean keepExisting) {
+        File directory;
+        if (target.directFile != null) {
+            directory = target.directFile.getParentFile();
+        } else {
+            directory = new File(activity.getCacheDir(), "mod-stage");
+        }
+        if (directory == null || (!directory.isDirectory() && !directory.mkdirs())) return null;
+        File staged = new File(directory, MOD_FILE + ".tmp");
+        if (!keepExisting) {
+            if (staged.exists() && !staged.delete()) return null;
+            ModDownloadResume.clearMetadata(staged);
+        }
+        return staged;
+    }
+
+    private File modStagingFile(ModStorageTarget target) {
+        if (target == null) return null;
+        File directory = target.directFile != null
+                ? target.directFile.getParentFile()
+                : new File(activity.getCacheDir(), "mod-stage");
+        return directory == null ? null : new File(directory, MOD_FILE + ".tmp");
     }
 
     private JSONObject installOrUpdateApp(ProgressReporter progress) throws Exception {
@@ -435,21 +1482,29 @@ public class NativeBridge {
         if (latest.sha256.isEmpty()) {
             return result(false, "服务端未提供 Android 修改器 APK SHA256，拒绝安装", "");
         }
+        if (!VerifiedDownloadStaging.isSha256(latest.sha256)) {
+            return result(false, "服务端提供的 Android 修改器 APK SHA256 格式无效，拒绝安装", "");
+        }
 
         File directory = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         if (directory == null || (!directory.isDirectory() && !directory.mkdirs())) {
             return result(false, "无法创建 APK 更新目录", "");
         }
 
-        File staged = new File(directory, EDITOR_UPDATE_STAGED_FILE);
+        File staged = VerifiedDownloadStaging.fileForSha256(
+                directory,
+                EDITOR_UPDATE_STAGE_PREFIX,
+                EDITOR_UPDATE_STAGE_SUFFIX,
+                latest.sha256
+        );
         File apk = new File(directory, EDITOR_UPDATE_FILE);
-        try {
-            downloadToFile(latest.url, staged, progress, "Android 修改器 APK");
-        } catch (Exception err) {
-            //noinspection ResultOfMethodCallIgnored
-            staged.delete();
-            throw err;
-        }
+        VerifiedDownloadStaging.clearStale(
+                directory,
+                EDITOR_UPDATE_STAGE_PREFIX,
+                EDITOR_UPDATE_STAGE_SUFFIX,
+                staged
+        );
+        downloadToFile(latest.url, staged, progress, "Android 修改器 APK", false);
 
         String actualSha = sha256(staged, progress, "Android 修改器 APK");
         if (!latest.sha256.equalsIgnoreCase(actualSha)) {
@@ -584,6 +1639,10 @@ public class NativeBridge {
         return array;
     }
 
+    private JSONObject getLanScanTargets() throws JSONException {
+        return LanScanJson.serialize(LanScanDiscovery.collect());
+    }
+
     private void copyText(String text) {
         activity.runOnUiThread(() -> {
             ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -652,27 +1711,139 @@ public class NativeBridge {
             String urlText,
             File output,
             ProgressReporter progress,
-            String label
+            String label,
+            boolean cancellableModDownload
     ) throws IOException {
         URL url = new URL(urlText);
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(60000);
-        conn.setInstanceFollowRedirects(true);
-        conn.setRequestProperty("User-Agent", "WsCheatAndroid/" + BuildConfig.VERSION_NAME);
-
-        int code = conn.getResponseCode();
-        if (code < 200 || code >= 300) {
-            String body = readUtf8(conn.getErrorStream());
-            conn.disconnect();
-            throw new IOException("下载失败 HTTP " + code + ": " + body);
+        if (cancellableModDownload && modDownloadCancelRequested) {
+            throw new DownloadCancelledException();
         }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            long existingBytes = output.isFile() ? output.length() : 0;
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(60000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "WsCheatAndroid/" + BuildConfig.VERSION_NAME);
+            if (existingBytes > 0) {
+                conn.setRequestProperty("Range", "bytes=" + existingBytes + "-");
+            }
+            if (cancellableModDownload) activeModDownloadConnection = conn;
 
-        long totalBytes = contentLength(conn);
+            try {
+                if (cancellableModDownload && modDownloadCancelRequested) {
+                    throw new DownloadCancelledException();
+                }
+                int code = conn.getResponseCode();
+                if (existingBytes > 0 && code == 416 && attempt == 0) {
+                    truncateDownload(output);
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    String body = readUtf8(conn.getErrorStream());
+                    throw new IOException("下载失败 HTTP " + code + ": " + body);
+                }
+
+                long contentLength = contentLength(conn);
+                if (existingBytes > 0 && attempt == 0 && HttpRangeDownload.shouldRestartFromZero(
+                        existingBytes,
+                        code,
+                        conn.getHeaderField("Content-Range"),
+                        contentLength
+                )) {
+                    truncateDownload(output);
+                    continue;
+                }
+                HttpRangeDownload.ResponsePlan plan = HttpRangeDownload.plan(
+                        existingBytes,
+                        code,
+                        conn.getHeaderField("Content-Range"),
+                        contentLength
+                );
+                long totalBytes = plan.totalBytes;
+                long completedBytes = plan.completedBefore;
+                long lastProgressAt = 0;
+                String progressPrefix = plan.append ? "正在续传 " : "正在下载 ";
+                reportProgress(progress, "downloading", completedBytes, totalBytes, progressPrefix + label);
+                try (InputStream in = new BufferedInputStream(conn.getInputStream());
+                     BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(output, plan.append))) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        if (cancellableModDownload && modDownloadCancelRequested) {
+                            throw new DownloadCancelledException();
+                        }
+                        out.write(buffer, 0, read);
+                        completedBytes += read;
+                        long now = System.nanoTime();
+                        if (now - lastProgressAt >= 200_000_000L
+                                || (totalBytes >= 0 && completedBytes >= totalBytes)) {
+                            reportProgress(
+                                    progress,
+                                    "downloading",
+                                    completedBytes,
+                                    totalBytes,
+                                    progressPrefix + label
+                            );
+                            lastProgressAt = now;
+                        }
+                    }
+                }
+                reportProgress(progress, "downloading", completedBytes, totalBytes, label + " 下载完成");
+                return;
+            } catch (IOException error) {
+                if (cancellableModDownload && modDownloadCancelRequested) {
+                    throw new DownloadCancelledException();
+                }
+                throw error;
+            } finally {
+                if (cancellableModDownload && activeModDownloadConnection == conn) {
+                    activeModDownloadConnection = null;
+                }
+                conn.disconnect();
+            }
+        }
+        throw new IOException("下载续传重试失败");
+    }
+
+    private void truncateDownload(File output) throws IOException {
+        try (FileOutputStream ignored = new FileOutputStream(output, false)) {
+            // Opening the stream truncates the previous partial download before the clean retry.
+        }
+    }
+
+    private void copyUriToFile(
+            Uri source,
+            long totalBytes,
+            File output,
+            ProgressReporter progress,
+            String label
+    ) throws IOException {
+        InputStream raw = activity.getContentResolver().openInputStream(source);
+        if (raw == null) throw new IOException("无法读取本地 PCK");
+        copyInputStreamToFile(raw, totalBytes, output, progress, label);
+    }
+
+    private void copyFileToFile(
+            File source,
+            File output,
+            ProgressReporter progress,
+            String label
+    ) throws IOException {
+        copyInputStreamToFile(new FileInputStream(source), source.length(), output, progress, label);
+    }
+
+    private void copyInputStreamToFile(
+            InputStream raw,
+            long totalBytes,
+            File output,
+            ProgressReporter progress,
+            String label
+    ) throws IOException {
         long completedBytes = 0;
         long lastProgressAt = 0;
-        reportProgress(progress, "downloading", 0, totalBytes, "正在下载 " + label);
-        try (InputStream in = new BufferedInputStream(conn.getInputStream());
+        reportProgress(progress, "copying", 0, totalBytes, "正在读取 " + label);
+        try (InputStream in = new BufferedInputStream(raw);
              BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(output))) {
             byte[] buffer = new byte[64 * 1024];
             int read;
@@ -684,18 +1855,16 @@ public class NativeBridge {
                         || (totalBytes >= 0 && completedBytes >= totalBytes)) {
                     reportProgress(
                             progress,
-                            "downloading",
+                            "copying",
                             completedBytes,
                             totalBytes,
-                            "正在下载 " + label
+                            "正在读取 " + label
                     );
                     lastProgressAt = now;
                 }
             }
-        } finally {
-            conn.disconnect();
         }
-        reportProgress(progress, "downloading", completedBytes, totalBytes, label + " 下载完成");
+        reportProgress(progress, "copying", completedBytes, totalBytes, label + " 读取完成");
     }
 
     private File getModFile() {
@@ -705,6 +1874,40 @@ public class NativeBridge {
 
     private String sha256(File file) throws Exception {
         return sha256(file, null, file.getName());
+    }
+
+    private String sha256(
+            Uri source,
+            long totalBytes,
+            ProgressReporter progress,
+            String label
+    ) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        long completedBytes = 0;
+        long lastProgressAt = 0;
+        reportProgress(progress, "verifying", 0, totalBytes, "正在校验 " + label);
+        InputStream raw = activity.getContentResolver().openInputStream(source);
+        if (raw == null) throw new IOException("无法读取 SAF Mod 文件");
+        try (InputStream in = new BufferedInputStream(raw)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                digest.update(buffer, 0, read);
+                completedBytes += read;
+                long now = System.nanoTime();
+                if (now - lastProgressAt >= 200_000_000L || completedBytes >= totalBytes) {
+                    reportProgress(
+                            progress,
+                            "verifying",
+                            completedBytes,
+                            totalBytes,
+                            "正在校验 " + label
+                    );
+                    lastProgressAt = now;
+                }
+            }
+        }
+        return hex(digest.digest());
     }
 
     private String sha256(File file, ProgressReporter progress, String label) throws Exception {
@@ -775,6 +1978,11 @@ public class NativeBridge {
         }
     }
 
+    private String messageOf(Throwable error) {
+        String message = error.getMessage();
+        return message == null || message.isEmpty() ? error.getClass().getSimpleName() : message;
+    }
+
     private JSONObject result(boolean success, String message, String sha256) throws JSONException {
         JSONObject data = new JSONObject();
         data.put("success", success);
@@ -805,6 +2013,12 @@ public class NativeBridge {
             this.url = url;
             this.sha256 = sha256;
             this.version = version;
+        }
+    }
+
+    private static final class DownloadCancelledException extends IOException {
+        DownloadCancelledException() {
+            super("已取消 Mod 下载，已保留同版本暂存内容；下次安装将继续下载");
         }
     }
 

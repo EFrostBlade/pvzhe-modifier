@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -15,9 +16,11 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.IBinder;
 import android.provider.Settings;
+import android.service.quicksettings.TileService;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -37,7 +40,10 @@ import android.widget.TextView;
 import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONException;
+import org.json.JSONArray;
 import org.json.JSONObject;
+
+import java.util.ArrayDeque;
 
 public class OverlayControlService extends Service {
     private static final String CHANNEL_ID = "wscheat_overlay";
@@ -48,10 +54,20 @@ public class OverlayControlService extends Service {
     private static final String PREF_BUBBLE_Y = "bubble_y";
     private static final String PREF_SIZE = "size";
     private static final String PREF_OPACITY = "opacity";
+    private static final String PREF_NOTIFICATION_QUICK_ACTION = "notification_quick_action";
+    private static final String PREF_NOTIFICATION_QUICK_ACTION_LABEL = "notification_quick_action_label";
     private static final String WINDOW_MODE_COMPACT = "compact";
     private static final String WINDOW_MODE_WORKSPACE = "workspace";
     private static final String ACTION_UPDATE_SETTINGS =
             "com.pvzher.wscontrol.action.UPDATE_OVERLAY_SETTINGS";
+    static final String ACTION_TOGGLE_VISIBILITY =
+            "com.pvzher.wscontrol.action.TOGGLE_OVERLAY_VISIBILITY";
+    static final String ACTION_STOP =
+            "com.pvzher.wscontrol.action.STOP_OVERLAY";
+    static final String ACTION_RUN_QUICK_ACTION =
+            "com.pvzher.wscontrol.action.RUN_QUICK_ACTION";
+    static final String EXTRA_QUICK_ACTION_ID =
+            "com.pvzher.wscontrol.extra.QUICK_ACTION_ID";
     private static final int NOTIFICATION_ID = 19826;
     private static final String OVERLAY_URL =
             "https://appassets.androidplatform.net/assets/web/index.html?overlay=1";
@@ -70,6 +86,8 @@ public class OverlayControlService extends Service {
     private int workspaceWidth;
     private int workspaceHeight;
     private String windowMode = WINDOW_MODE_COMPACT;
+    private final ArrayDeque<String> pendingNotificationQuickActions = new ArrayDeque<>();
+    private String notificationQuickActionStatus = "";
     private final OverlayInputFocusState inputFocusState = new OverlayInputFocusState();
     private Runnable pendingRestoreNotFocusable;
     private final Runnable restoreNotFocusable = () -> {
@@ -81,6 +99,33 @@ public class OverlayControlService extends Service {
 
     public static boolean isRunning() {
         return running;
+    }
+
+    static void start(Context context) {
+        Intent intent = new Intent(context, OverlayControlService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent);
+        } else {
+            context.startService(intent);
+        }
+    }
+
+    static void requestToggle(Context context) {
+        if (!running) {
+            start(context);
+            return;
+        }
+        context.startService(new Intent(context, OverlayControlService.class)
+                .setAction(ACTION_TOGGLE_VISIBILITY));
+    }
+
+    static void requestTileRefresh(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            TileService.requestListeningState(
+                    context,
+                    new ComponentName(context, OverlayQuickSettingsTileService.class)
+            );
+        }
     }
 
     public static String getSavedSize(Context context) {
@@ -109,6 +154,46 @@ public class OverlayControlService extends Service {
         }
     }
 
+    static String getSavedNotificationQuickActionId(Context context) {
+        String value = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getString(PREF_NOTIFICATION_QUICK_ACTION, OverlayNotificationQuickActions.DEFAULT_ID);
+        return OverlayNotificationQuickActions.normalize(value);
+    }
+
+    static void saveNotificationQuickAction(Context context, String actionId) {
+        saveNotificationQuickAction(context, actionId, "");
+    }
+
+    static String getSavedNotificationQuickActionLabel(Context context) {
+        String actionId = getSavedNotificationQuickActionId(context);
+        String builtInLabel = OverlayNotificationQuickActions.label(actionId);
+        if (!builtInLabel.isEmpty()) return builtInLabel;
+        return OverlayNotificationQuickActions.normalizeCustomLabel(
+                context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                        .getString(PREF_NOTIFICATION_QUICK_ACTION_LABEL, "")
+        );
+    }
+
+    static void saveNotificationQuickAction(Context context, String actionId, String label) {
+        String safeActionId = OverlayNotificationQuickActions.normalize(actionId);
+        SharedPreferences.Editor editor = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .edit()
+                .putString(PREF_NOTIFICATION_QUICK_ACTION, safeActionId);
+        if (OverlayNotificationQuickActions.isResourcePreset(safeActionId)) {
+            editor.putString(
+                    PREF_NOTIFICATION_QUICK_ACTION_LABEL,
+                    OverlayNotificationQuickActions.normalizeCustomLabel(label)
+            );
+        } else {
+            editor.remove(PREF_NOTIFICATION_QUICK_ACTION_LABEL);
+        }
+        editor.apply();
+        if (running) {
+            context.startService(new Intent(context, OverlayControlService.class)
+                    .setAction(ACTION_UPDATE_SETTINGS));
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -121,12 +206,20 @@ public class OverlayControlService extends Service {
         createNotificationChannel();
         startForeground(NOTIFICATION_ID, buildNotification());
         showOverlay();
+        requestTileRefresh(this);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_UPDATE_SETTINGS.equals(intent.getAction())) {
+        String action = intent == null ? null : intent.getAction();
+        if (ACTION_UPDATE_SETTINGS.equals(action)) {
             applySavedSettings();
+        } else if (ACTION_TOGGLE_VISIBILITY.equals(action)) {
+            toggleOverlayVisibility();
+        } else if (ACTION_RUN_QUICK_ACTION.equals(action)) {
+            enqueueNotificationQuickAction(intent.getStringExtra(EXTRA_QUICK_ACTION_ID));
+        } else if (ACTION_STOP.equals(action)) {
+            stopSelf();
         }
         return START_STICKY;
     }
@@ -278,6 +371,7 @@ public class OverlayControlService extends Service {
             public void onPageFinished(WebView webView, String url) {
                 super.onPageFinished(webView, url);
                 dispatchWindowModeChanged();
+                dispatchPendingNotificationQuickActions();
             }
         });
         return view;
@@ -347,6 +441,8 @@ public class OverlayControlService extends Service {
         restoreBubblePosition(displayMetrics());
         windowManager.updateViewLayout(root, windowParams);
         dispatchWindowModeChanged();
+        refreshForegroundNotification();
+        requestTileRefresh(this);
     }
 
     void collapseFromWeb() {
@@ -408,6 +504,14 @@ public class OverlayControlService extends Service {
         panel.setVisibility(View.VISIBLE);
         applyWindowGeometry(displayMetrics());
         dispatchWindowModeChanged();
+        refreshForegroundNotification();
+        requestTileRefresh(this);
+    }
+
+    private void toggleOverlayVisibility() {
+        if (!isOverlayReady() || panel == null || bubble == null) return;
+        if (panel.getVisibility() == View.VISIBLE) collapseOverlay();
+        else expandOverlay();
     }
 
     private void snapBubbleToEdge() {
@@ -557,6 +661,43 @@ public class OverlayControlService extends Service {
         startActivity(chooser);
     }
 
+    String getNotificationQuickActionJson() {
+        JSONObject data = new JSONObject();
+        try {
+            String actionId = getSavedNotificationQuickActionId(this);
+            data.put("id", actionId);
+            data.put("label", getSavedNotificationQuickActionLabel(this));
+        } catch (JSONException ignored) {
+            return "{\"id\":\"sun_500\",\"label\":\"+500 阳光\"}";
+        }
+        return data.toString();
+    }
+
+    void updateNotificationQuickActionFromWeb(String actionId) {
+        updateNotificationQuickActionFromWeb(actionId, "");
+    }
+
+    void updateNotificationQuickActionFromWeb(String actionId, String label) {
+        saveNotificationQuickAction(this, actionId, label);
+        notificationQuickActionStatus = "";
+        refreshForegroundNotification();
+    }
+
+    String takeNotificationQuickActionsJson() {
+        JSONArray actions = new JSONArray();
+        synchronized (pendingNotificationQuickActions) {
+            while (!pendingNotificationQuickActions.isEmpty()) {
+                actions.put(pendingNotificationQuickActions.removeFirst());
+            }
+        }
+        return actions.toString();
+    }
+
+    void reportNotificationQuickActionFromWeb(String text) {
+        notificationQuickActionStatus = normalizeNotificationStatus(text);
+        refreshForegroundNotification();
+    }
+
     private void updateModeButton() {
         if (modeButton == null) return;
         boolean workspace = WINDOW_MODE_WORKSPACE.equals(windowMode);
@@ -572,6 +713,41 @@ public class OverlayControlService extends Service {
         String script = "window.dispatchEvent(new CustomEvent('wscheat:window-mode',{detail:"
                 + getWindowStateJson() + "}));";
         webView.evaluateJavascript(script, null);
+    }
+
+    private void enqueueNotificationQuickAction(String actionId) {
+        if (!OverlayNotificationQuickActions.isSupported(actionId)) return;
+        synchronized (pendingNotificationQuickActions) {
+            while (pendingNotificationQuickActions.size() >= 4) {
+                pendingNotificationQuickActions.removeFirst();
+            }
+            pendingNotificationQuickActions.addLast(actionId);
+        }
+        notificationQuickActionStatus = notificationQuickActionLabel(actionId) + "：等待游戏回包";
+        refreshForegroundNotification();
+        dispatchPendingNotificationQuickActions();
+    }
+
+    private void dispatchPendingNotificationQuickActions() {
+        if (webView == null) return;
+        webView.evaluateJavascript(
+                "window.dispatchEvent(new Event('wscheat:notification-action-pending'));",
+                null
+        );
+    }
+
+    private String notificationQuickActionLabel(String actionId) {
+        String builtInLabel = OverlayNotificationQuickActions.label(actionId);
+        if (!builtInLabel.isEmpty()) return builtInLabel;
+        return actionId.equals(getSavedNotificationQuickActionId(this))
+                ? getSavedNotificationQuickActionLabel(this)
+                : "自定义资源";
+    }
+
+    private String normalizeNotificationStatus(String text) {
+        String value = text == null ? "" : text.replace('\n', ' ').trim();
+        if (value.length() <= 72) return value;
+        return value.substring(0, 71) + "…";
     }
 
     private void requestWebGuard(String handlerName, Runnable fallback) {
@@ -636,21 +812,67 @@ public class OverlayControlService extends Service {
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
+        boolean expanded = panel == null || panel.getVisibility() == View.VISIBLE;
+        PendingIntent toggleIntent = PendingIntent.getService(
+                this,
+                1,
+                new Intent(this, OverlayControlService.class).setAction(ACTION_TOGGLE_VISIBILITY),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        PendingIntent closeIntent = PendingIntent.getService(
+                this,
+                2,
+                new Intent(this, OverlayControlService.class).setAction(ACTION_STOP),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        String quickActionId = getSavedNotificationQuickActionId(this);
+        PendingIntent quickActionIntent = PendingIntent.getService(
+                this,
+                3,
+                new Intent(this, OverlayControlService.class)
+                        .setAction(ACTION_RUN_QUICK_ACTION)
+                        .putExtra(EXTRA_QUICK_ACTION_ID, quickActionId),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+        String statusText = notificationQuickActionStatus.isEmpty()
+                ? (expanded ? "面板已展开" : "已收起为 W 气泡")
+                : notificationQuickActionStatus;
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         return builder
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
                 .setContentTitle("WsCheat 悬浮控制运行中")
-                .setContentText("点击返回控制端；可在悬浮窗中关闭")
+                .setContentText(statusText)
                 .setContentIntent(pendingIntent)
+                .addAction(new Notification.Action.Builder(
+                        Icon.createWithResource(this, R.drawable.app_icon),
+                        getSavedNotificationQuickActionLabel(this),
+                        quickActionIntent
+                ).build())
+                .addAction(new Notification.Action.Builder(
+                        Icon.createWithResource(this, R.drawable.app_icon),
+                        expanded ? "收起" : "展开",
+                        toggleIntent
+                ).build())
+                .addAction(new Notification.Action.Builder(
+                        Icon.createWithResource(this, R.drawable.app_icon),
+                        "关闭",
+                        closeIntent
+                ).build())
                 .setOngoing(true)
                 .build();
+    }
+
+    private void refreshForegroundNotification() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null && running) manager.notify(NOTIFICATION_ID, buildNotification());
     }
 
     @Override
     public void onDestroy() {
         running = false;
+        requestTileRefresh(this);
         inputFocusState.invalidate();
         cancelPendingInputFocusRestore();
         if (webView != null) {

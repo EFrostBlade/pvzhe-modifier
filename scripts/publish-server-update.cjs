@@ -119,13 +119,28 @@ function syncRuntimeArtifacts() {
 
   const profileUrl = readConfigSectionValue('dll_patch.files.patch_profile', 'url')
   const profilePublicPath = resolvePublicPath(profileUrl) || `dll-patch/${payloadVersion}/WsCheat.GameplayPatchProfile.json`
-  const profileSource = process.env.PVZHE_WSCHEAT_PATCH_PROFILE || path.join(
-    modRoot,
-    'tools',
-    'dll_patch_probe',
-    'profiles',
-    '0.25.0.json'
-  )
+  const profileCandidates = [
+    process.env.PVZHE_WSCHEAT_PATCH_PROFILE,
+    path.join(
+      modRoot,
+      'tools',
+      'dll_patch_probe',
+      'releases',
+      payloadReleaseVersion,
+      'WsCheat.GameplayPatchProfile.json'
+    ),
+    path.join(modRoot, 'tools', 'dll_patch_probe', 'profiles', `${payloadReleaseVersion}.json`),
+    path.join(
+      modRoot,
+      'tools',
+      'dll_patch_probe',
+      'releases',
+      payloadVersion,
+      'WsCheat.GameplayPatchProfile.json'
+    )
+  ].filter(Boolean)
+  const profileSource = profileCandidates.find(candidate => fs.existsSync(candidate))
+  if (!profileSource) fail(`missing gameplay patch profile source file (version ${payloadVersion})`)
   copyVerified(
     profileSource,
     path.join(publicDir, profilePublicPath),

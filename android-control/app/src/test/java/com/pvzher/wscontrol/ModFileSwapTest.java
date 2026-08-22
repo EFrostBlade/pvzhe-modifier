@@ -17,7 +17,7 @@ public class ModFileSwapTest {
     public final TemporaryFolder temporaryFolder = new TemporaryFolder();
 
     @Test
-    public void replacesExistingTargetAndRemovesBackup() throws Exception {
+    public void replacesExistingTargetAndRetainsBackup() throws Exception {
         File directory = temporaryFolder.newFolder("mods");
         File target = write(directory, "WsCheat.pck", "old");
         File staged = write(directory, "WsCheat.pck.tmp", "new");
@@ -27,7 +27,7 @@ public class ModFileSwapTest {
         assertTrue(result.success);
         assertEquals("new", read(target));
         assertFalse(staged.exists());
-        assertFalse(new File(directory, "WsCheat.pck.bak").exists());
+        assertEquals("old", read(new File(directory, "WsCheat.pck.bak")));
     }
 
     @Test
@@ -54,7 +54,7 @@ public class ModFileSwapTest {
         ModFileSwap.Result result = ModFileSwap.replace(staged, target);
 
         assertFalse(result.success);
-        assertEquals("无法清理旧备份", result.message);
+        assertEquals("旧备份路径异常，已保留", result.message);
         assertEquals("old", read(target));
         assertEquals("new", read(staged));
     }
@@ -102,7 +102,7 @@ public class ModFileSwapTest {
 
         assertTrue(result.success);
         assertEquals("new", read(target));
-        assertFalse(new File(directory, "WsCheat.pck.bak").exists());
+        assertEquals("old", read(new File(directory, "WsCheat.pck.bak")));
     }
 
     @Test
@@ -119,6 +119,72 @@ public class ModFileSwapTest {
         assertEquals("目标路径异常，旧备份已保留", result.message);
         assertEquals("old", read(backup));
         assertEquals("new", read(staged));
+    }
+
+    @Test
+    public void swapsCurrentTargetWithRetainedBackupAndKeepsBothVersions() throws Exception {
+        File directory = temporaryFolder.newFolder("restore");
+        File target = write(directory, "WsCheat.pck", "new");
+        File backup = write(directory, "WsCheat.pck.bak", "old");
+
+        ModFileSwap.Result result = ModFileSwap.swapWithBackup(target);
+
+        assertTrue(result.success);
+        assertEquals("old", read(target));
+        assertEquals("new", read(backup));
+        assertTrue(ModFileSwap.hasBackup(target));
+    }
+
+    @Test
+    public void replacementRefreshesTheRetainedBackupToTheImmediatelyPreviousVersion() throws Exception {
+        File directory = temporaryFolder.newFolder("refresh-backup");
+        File target = write(directory, "WsCheat.pck", "current");
+        File backup = write(directory, "WsCheat.pck.bak", "older");
+        File staged = write(directory, "WsCheat.pck.tmp", "latest");
+
+        ModFileSwap.Result result = ModFileSwap.replace(staged, target);
+
+        assertTrue(result.success);
+        assertEquals("latest", read(target));
+        assertEquals("current", read(backup));
+    }
+
+    @Test
+    public void swapRequiresBothCurrentTargetAndBackup() throws Exception {
+        File directory = temporaryFolder.newFolder("missing-backup");
+        File target = write(directory, "WsCheat.pck", "new");
+
+        ModFileSwap.Result result = ModFileSwap.swapWithBackup(target);
+
+        assertFalse(result.success);
+        assertEquals("没有可恢复的上一版本", result.message);
+        assertEquals("new", read(target));
+    }
+
+    @Test
+    public void recoversOrphanedBackupWhenTheLiveTargetIsMissing() throws Exception {
+        File directory = temporaryFolder.newFolder("recover-orphan");
+        File target = new File(directory, "WsCheat.pck");
+        File backup = write(directory, "WsCheat.pck.bak", "old");
+
+        ModFileSwap.Result result = ModFileSwap.recoverOrphanedBackup(target);
+
+        assertTrue(result.success);
+        assertEquals("old", read(target));
+        assertFalse(backup.exists());
+    }
+
+    @Test
+    public void doesNotReplaceAnExistingTargetWhenRecoveringOrphanedBackup() throws Exception {
+        File directory = temporaryFolder.newFolder("recover-existing");
+        File target = write(directory, "WsCheat.pck", "current");
+        File backup = write(directory, "WsCheat.pck.bak", "old");
+
+        ModFileSwap.Result result = ModFileSwap.recoverOrphanedBackup(target);
+
+        assertTrue(result.success);
+        assertEquals("current", read(target));
+        assertEquals("old", read(backup));
     }
 
     private File failingRename(File source, boolean blockRestore) {

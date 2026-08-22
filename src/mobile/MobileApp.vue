@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { RefreshCw } from 'lucide-vue-next'
 import {
   getPlatformBridge,
   type AppInfo,
+  type LocalModSourceStatus,
+  type ModBackupStatus,
+  type ModDownloadResumeStatus,
+  type ModExportStatus,
   type ModInstallProgress,
   type ModStatus,
+  type NotificationPermissionStatus,
   type OverlayPermissionStatus,
   type OverlaySettings,
   type StoragePermissionStatus
 } from '@/platform'
 import { useWebSocket } from '@/composables/useWebSocket'
-import { rememberVasePreviewOverlayPreference, useGameState, type CardInfo, type GameStatus, type SlotInfo } from '@/composables/useGameState'
+import { rememberVasePreviewOverlayPreference, useGameState, type CardInfo, type SlotInfo } from '@/composables/useGameState'
 import {
   buildQuickActionCommand,
   defaultQuickActionIds,
@@ -28,8 +34,15 @@ import {
   type RecentCard
 } from './mobilePreferences'
 import { useMobileCardCatalog } from './useMobileCardCatalog'
+import { discoverLanWsEndpoint, listLanScanHosts, normalizeLanScanTargets } from './lanDiscovery'
 import OverlayCardPicker from './OverlayCardPicker.vue'
 import { clampPlacementCoordinate } from './placementCoordinates'
+import {
+  isBattleProbeCommand,
+  resolveProbeAvailability,
+  type BattleProbeCommand,
+  type ProbeAvailability
+} from './capabilityProbes'
 
 type MobileTab = 'home' | 'resources' | 'battle' | 'slots' | 'place' | 'unlock' | 'config' | 'console'
 
@@ -40,7 +53,18 @@ type ToggleAction = {
   command: (enabled: boolean) => Record<string, unknown>
   experimental?: boolean
   note?: string
+  probe?: BattleProbeCommand
 }
+
+type SlotProbeState = {
+  checked: boolean
+  pending: boolean
+  replaceAvailable: boolean
+  countAvailable: boolean
+  reason: string
+}
+
+type SlotProbeTarget = { slot: number; name: string }
 
 const bridge = getPlatformBridge()
 const {
@@ -77,6 +101,7 @@ const appInfo = ref<AppInfo>({ appVersion: '' })
 const selectedTab = ref<MobileTab>('home')
 const storage = ref<StoragePermissionStatus>({ granted: false, mode: 'none' })
 const overlayStatus = ref<OverlayPermissionStatus>({ granted: false, running: false })
+const notificationPermission = ref<NotificationPermissionStatus>({ supported: false, granted: true })
 const overlaySettings = ref<OverlaySettings>({ size: 'normal', opacity: 0.92 })
 const modStatus = ref<ModStatus>({
   installed: false,
@@ -85,12 +110,39 @@ const modStatus = ref<ModStatus>({
   needsUpdate: false,
   message: '正在检查...'
 })
+const localModSource = ref<LocalModSourceStatus>({
+  selected: false,
+  displayName: '',
+  size: 0,
+  message: '未选择本地 PCK'
+})
+const modBackup = ref<ModBackupStatus>({
+  available: false,
+  message: '正在检查回退版本...'
+})
+const modDownloadResume = ref<ModDownloadResumeStatus>({
+  available: false,
+  downloadedBytes: 0,
+  message: '正在检查下载续传状态...'
+})
+const modExport = ref<ModExportStatus>({
+  state: 'idle',
+  displayName: '',
+  size: 0,
+  message: '尚未导出 PCK'
+})
 const nativeBusy = ref(false)
 const installProgress = ref<ModInstallProgress | null>(null)
-const installOperation = ref<'mod' | 'app' | null>(null)
+const installOperation = ref<'mod' | 'local_mod' | 'app' | null>(null)
 const awaitingApkInstallPermission = ref(false)
 const nativeMessage = ref('')
 const nativeMessageType = ref<'ok' | 'error' | 'info'>('info')
+const targetUrlDraft = ref(targetUrl.value)
+const targetUrlError = ref('')
+const isScanningLan = ref(false)
+const lanScanMessage = ref('')
+const lanScanCount = ref(0)
+const lanScanTotal = ref(0)
 const lastSyncAt = ref('')
 const activeProbePending = ref(false)
 const activeProbeMessage = ref('尚未探测')
@@ -108,8 +160,26 @@ const holdingActionId = ref('')
 const editingQuickActions = ref(false)
 const quickActionIds = ref(loadQuickActionIds())
 const recentCards = ref(loadRecentCards())
+const probeStates = reactive<Partial<Record<BattleProbeCommand, ProbeAvailability>>>({})
+const slotProbe = reactive<SlotProbeState>({
+  checked: false,
+  pending: false,
+  replaceAvailable: false,
+  countAvailable: false,
+  reason: '打开卡槽页后探测卡槽能力'
+})
+const battleProbeTimers = new Map<BattleProbeCommand, ReturnType<typeof setTimeout>>()
+const battleProbePending = new Set<BattleProbeCommand>()
+const battleProbeRefreshQueued = new Set<BattleProbeCommand>()
 let activeProbeTimer: ReturnType<typeof setTimeout> | null = null
 let holdActionTimer: ReturnType<typeof setTimeout> | null = null
+let slotProbeTimer: ReturnType<typeof setTimeout> | null = null
+let slotProbeDebounce: ReturnType<typeof setTimeout> | null = null
+let slotProbeInFlight: SlotProbeTarget | null = null
+let slotProbeResolvedTarget: SlotProbeTarget | null = null
+let lanScanGeneration = 0
+let modExportPollTimer: ReturnType<typeof setTimeout> | null = null
+let lanScanController: AbortController | null = null
 
 const resources = reactive({
   sun: '9999',
@@ -162,18 +232,18 @@ const quickActions = computed(() => resolveQuickActions(quickActionIds.value))
 const quickActionCategories = ['资源', '战斗', '特殊'] as const
 
 const battleToggles: ToggleAction[] = [
-  { id: 'no_fail', label: '不会失败', statusKey: 'no_fail', command: enabled => ({ cmd: 'set_no_fail', enabled }) },
+  { id: 'no_fail', label: '不会失败', statusKey: 'no_fail', command: enabled => ({ cmd: 'set_no_fail', enabled }), probe: 'no_fail_probe' },
   { id: 'no_cost', label: '免费种植', statusKey: 'no_cost', command: enabled => ({ cmd: 'set_no_cost', enabled }) },
   { id: 'no_cooldown', label: '卡牌无冷却', statusKey: 'no_cooldown', command: enabled => ({ cmd: 'set_no_cooldown', enabled }) },
   { id: 'free_place', label: '自由放置', statusKey: 'free_place', command: enabled => ({ cmd: 'set_free_place', enabled }) },
-  { id: 'conveyor_full', label: '传送带填满', statusKey: 'conveyor_full', command: enabled => ({ cmd: 'set_conveyor_full', enabled }) },
-  { id: 'seed_rain_fast', label: '种子雨极速', statusKey: 'seed_rain_fast', command: enabled => ({ cmd: 'set_seed_rain_fast', enabled }) },
-  { id: 'cannon_no_cooldown', label: '炮类无冷却', statusKey: 'cannon_no_cooldown', command: enabled => ({ cmd: 'set_cannon_no_cooldown', enabled }) },
-  { id: 'pause_spawn', label: '暂停刷怪', statusKey: 'pause_spawn', command: enabled => ({ cmd: 'pause_spawn', enabled }) },
+  { id: 'conveyor_full', label: '传送带填满', statusKey: 'conveyor_full', command: enabled => ({ cmd: 'set_conveyor_full', enabled }), probe: 'conveyor_probe' },
+  { id: 'seed_rain_fast', label: '种子雨极速', statusKey: 'seed_rain_fast', command: enabled => ({ cmd: 'set_seed_rain_fast', enabled }), probe: 'seed_rain_probe' },
+  { id: 'cannon_no_cooldown', label: '炮类无冷却', statusKey: 'cannon_no_cooldown', command: enabled => ({ cmd: 'set_cannon_no_cooldown', enabled }), probe: 'cannon_probe' },
+  { id: 'pause_spawn', label: '暂停刷怪', statusKey: 'pause_spawn', command: enabled => ({ cmd: 'pause_spawn', enabled }), probe: 'pause_spawn_probe' },
   { id: 'fog_vision', label: '浓雾透视', statusKey: 'fog_vision', command: enabled => ({ cmd: 'set_fog_vision', enabled }) },
-  { id: 'vase_preview_overlay', label: '固定内容花瓶预览', statusKey: 'vase_preview_overlay', command: enabled => ({ cmd: 'set_vase_preview_overlay', enabled }), experimental: true, note: 'Experimental：仅固定内容花瓶' },
+  { id: 'vase_preview_overlay', label: '固定内容花瓶预览', statusKey: 'vase_preview_overlay', command: enabled => ({ cmd: 'set_vase_preview_overlay', enabled }), experimental: true, note: '仅固定内容花瓶', probe: 'vase_preview_overlay_probe' },
   { id: 'plant_column', label: '竖排种植', statusKey: 'plant_column', command: enabled => ({ cmd: 'set_plant_column', enabled }) },
-  { id: 'free_seedbank', label: '自由选卡', statusKey: 'free_seedbank', command: enabled => ({ cmd: 'set_free_seedbank', enabled }) },
+  { id: 'free_seedbank', label: '自由选卡', statusKey: 'free_seedbank', command: enabled => ({ cmd: 'set_free_seedbank', enabled }), probe: 'free_seedbank_probe' },
   { id: 'no_thunder_flash', label: '屏蔽雷电', statusKey: 'no_thunder_flash', command: enabled => ({ cmd: 'set_no_thunder_flash', enabled }) },
 ]
 
@@ -191,6 +261,7 @@ const slotCards = computed(() => gameStatus.slots)
 const currentSlot = computed(() =>
   gameStatus.slots.find(slot => slot.slot === toInt(slotForm.slot, 0)) ?? null
 )
+const slotPanelActive = computed(() => selectedTab.value === 'slots')
 
 const configCount = computed(() => {
   if (configForm.target === 'plants') return configPlants.value.length
@@ -214,9 +285,11 @@ const connectionHint = computed(() => {
 
 const mainActionLabel = computed(() => {
   if (nativeBusy.value) return '处理中...'
-  if (!storage.value.granted) return '去授权'
-  if (!modStatus.value.installed) return '安装 Mod'
-  if (modStatus.value.needsUpdate) return '更新 Mod'
+  if (modExport.value.state === 'selecting') return '选择备份位置...'
+  if (modExport.value.state === 'exporting') return '正在导出 PCK...'
+  if (!storage.value.granted) return '选择 Mod 目录'
+  if (!modStatus.value.installed) return modDownloadResume.value.available ? '继续下载 Mod' : '安装 Mod'
+  if (modStatus.value.needsUpdate) return modDownloadResume.value.available ? '继续更新 Mod' : '更新 Mod'
   if (status.value === 'connecting') return '等待连接'
   if (!isConnected.value) return '启动并连接'
   if (activeProbePending.value) return '探测中...'
@@ -236,8 +309,24 @@ const appUpdateButtonLabel = computed(() => {
   return '立即更新'
 })
 
+const modExportBusy = computed(() =>
+  modExport.value.state === 'selecting' || modExport.value.state === 'exporting'
+)
+
+const modFileOperationBusy = computed(() => nativeBusy.value || modExportBusy.value)
+
+const canCancelRemoteModInstall = computed(() =>
+  bridge.platform === 'android'
+  && installOperation.value === 'mod'
+  && installProgress.value?.stage === 'downloading'
+)
+
 const installProgressAriaLabel = computed(() =>
-  installOperation.value === 'app' ? 'Android 修改器更新进度' : 'Mod 安装进度'
+  installOperation.value === 'app'
+    ? 'Android 修改器更新进度'
+    : installOperation.value === 'local_mod'
+      ? '本地 Mod 安装进度'
+      : 'Mod 安装进度'
 )
 
 const installProgressPercent = computed(() => {
@@ -260,8 +349,12 @@ const statusCards = computed(() => [
     label: '文件状态',
     value: !storage.value.granted
       ? '未授权'
+      : modStatus.value.integrity === 'invalid' || modStatus.value.integrity === 'unreadable'
+        ? 'PCK 异常'
       : modStatus.value.installed
-      ? (modStatus.value.needsUpdate ? '可更新' : '已安装')
+        ? (modStatus.value.needsUpdate ? '可更新' : '已安装')
+        : storage.value.mode === 'saf'
+          ? '目录已授权'
       : '未安装',
     detail: modStatus.value.message
   },
@@ -293,6 +386,16 @@ const cleanupMessage = onMessage(data => {
     if (buildId && compatProbeConfirmed.value) markRuntimeActive()
   }
 
+  if (isBattleProbeCommand(msg.cmd)) {
+    resolveBattleProbe(msg.cmd, msg)
+    return
+  }
+
+  if (msg.cmd === 'slot_mutation_probe') {
+    resolveSlotProbe(msg)
+    return
+  }
+
   if (msg.cmd === 'compat_probe') {
     finishActiveProbe(msg)
   }
@@ -309,17 +412,52 @@ watch(isConnected, connected => {
   if (connected) {
     probeModActive()
     getStatus()
+    resetBattleProbes('正在探测当前流程')
+    runBattleProbes()
   } else {
     cancelHeldAction()
     clearAllPending('连接已断开')
+    resetBattleProbes('连接游戏后探测')
+    resetSlotProbe('连接已断开')
     setRuntimeInactive('WS 未连接', true)
   }
 })
 
+watch(selectedTab, tab => {
+  if (tab === 'battle') runBattleProbes()
+  if (tab === 'slots') scheduleSlotProbe()
+})
+
+watch(targetUrl, value => {
+  targetUrlDraft.value = value
+})
+
+watch([slotPanelActive, isConnected, () => gameStatus.slots.length, () => slotForm.slot, () => slotForm.name], ([active]) => {
+  if (!active) {
+    resetSlotProbe('打开卡槽页后探测卡槽能力')
+    return
+  }
+  const target = getSlotProbeTarget()
+  if (!target) {
+    resetSlotProbe(isConnected.value ? '进入战斗后探测卡槽能力' : '连接游戏后探测卡槽能力')
+    return
+  }
+  if (!slotProbeResolvedTarget || !sameSlotProbeTarget(slotProbeResolvedTarget, target)) {
+    slotProbe.pending = true
+    slotProbe.checked = false
+    slotProbe.replaceAvailable = false
+    slotProbe.countAvailable = false
+    slotProbe.reason = slotProbeInFlight ? '目标已变化，正在重新探测' : '目标已变化，正在探测卡槽能力'
+  }
+  scheduleSlotProbe()
+})
+
+watch(() => gameStatus.in_battle, () => runBattleProbes(true))
+
 onMounted(async () => {
-  setTargetUrl('ws://127.0.0.1:19826')
   await refreshNativeState()
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('wscheat-native-state', refreshNativeState)
   window.addEventListener('storage', onSharedStorageChanged)
   if (modStatus.value.installed && !isConnected.value && status.value !== 'connecting') connect()
 })
@@ -328,10 +466,15 @@ onUnmounted(() => {
   cleanupMessage()
   cancelHeldAction()
   clearActiveProbeTimer()
+  clearBattleProbeTimers()
+  clearSlotProbeTimers()
+  cancelLanScan(false)
+  clearModExportPoll()
   clearAllPending()
   for (const timer of feedbackTimers.values()) clearTimeout(timer)
   feedbackTimers.clear()
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('wscheat-native-state', refreshNativeState)
   window.removeEventListener('storage', onSharedStorageChanged)
 })
 
@@ -347,8 +490,14 @@ async function refreshNativeState() {
 
   try {
     storage.value = await bridge.checkStoragePermission()
+    notificationPermission.value = await bridge.checkNotificationPermission()
     overlayStatus.value = await bridge.checkOverlayPermission()
     overlaySettings.value = await bridge.getOverlaySettings()
+    localModSource.value = await bridge.getLocalModSource()
+    modBackup.value = await bridge.getModBackupStatus()
+    modDownloadResume.value = await bridge.getModDownloadResumeStatus()
+    modExport.value = await bridge.getModExportStatus()
+    scheduleModExportPoll()
     const nativeStatus = await bridge.getModStatus()
     modStatus.value = {
       ...nativeStatus,
@@ -383,10 +532,10 @@ async function onVisibilityChange() {
 }
 
 async function runMainAction() {
-  if (nativeBusy.value || status.value === 'connecting' || activeProbePending.value) return
+  if (modFileOperationBusy.value || status.value === 'connecting' || activeProbePending.value) return
 
   if (!storage.value.granted) {
-    await bridge.openStoragePermissionSettings()
+    await requestModStorageDirectory()
     return
   }
 
@@ -408,18 +557,131 @@ async function runMainAction() {
   getStatus()
 }
 
+async function requestModStorageDirectory() {
+  try {
+    setNativeMessage('请选择内部存储/PVZHybridR/Mods 目录', 'info')
+    await bridge.openModStorageDirectoryPicker()
+  } catch (err) {
+    setNativeMessage(`打开 Mod 目录选择失败: ${messageOf(err)}`, 'error')
+  }
+}
+
+async function requestAllFilesStoragePermission() {
+  try {
+    setNativeMessage('正在打开所有文件访问设置', 'info')
+    await bridge.openStoragePermissionSettings()
+  } catch (err) {
+    setNativeMessage(`打开存储权限设置失败: ${messageOf(err)}`, 'error')
+  }
+}
+
+async function requestLocalModFile() {
+  try {
+    setNativeMessage('请选择本地 WsCheat.pck', 'info')
+    await bridge.openLocalModFilePicker()
+  } catch (err) {
+    setNativeMessage(`打开本地 PCK 选择失败: ${messageOf(err)}`, 'error')
+  }
+}
+
+async function requestModExport() {
+  if (!modStatus.value.installed) {
+    setNativeMessage('当前没有可导出的有效 PCK', 'error')
+    return
+  }
+  try {
+    setNativeMessage('请选择 PCK 备份位置', 'info')
+    await bridge.openModExportFilePicker()
+    await refreshModExportStatus()
+  } catch (err) {
+    setNativeMessage(`打开 PCK 导出失败: ${messageOf(err)}`, 'error')
+  }
+}
+
+async function refreshModExportStatus() {
+  try {
+    modExport.value = await bridge.getModExportStatus()
+    if (modExport.value.state === 'complete' || modExport.value.state === 'error') {
+      setNativeMessage(modExport.value.message, modExport.value.state === 'complete' ? 'ok' : 'error')
+    }
+  } catch (err) {
+    setNativeMessage(`读取 PCK 导出状态失败: ${messageOf(err)}`, 'error')
+  } finally {
+    scheduleModExportPoll()
+  }
+}
+
+function clearModExportPoll() {
+  if (modExportPollTimer) clearTimeout(modExportPollTimer)
+  modExportPollTimer = null
+}
+
+function scheduleModExportPoll() {
+  clearModExportPoll()
+  if (!modExportBusy.value) return
+  modExportPollTimer = setTimeout(() => {
+    modExportPollTimer = null
+    refreshModExportStatus()
+  }, 700)
+}
+
 async function installOrUpdateMod() {
+  await runModInstall('mod')
+}
+
+async function installLocalMod() {
+  if (!localModSource.value.selected) {
+    setNativeMessage(localModSource.value.message || '请先选择本地 PCK', 'error')
+    return
+  }
+  await runModInstall('local_mod')
+}
+
+async function cancelModInstall() {
+  try {
+    const accepted = await bridge.cancelModInstall()
+    setNativeMessage(
+      accepted ? '正在取消 Mod 下载，已下载部分会保留' : '当前没有可取消的 Mod 下载',
+      accepted ? 'info' : 'error'
+    )
+  } catch (err) {
+    setNativeMessage(`取消 Mod 下载失败: ${messageOf(err)}`, 'error')
+  }
+}
+
+function beginModBackupRestore() {
+  if (!modBackup.value.available || nativeBusy.value) return
+  beginHeldAction('restore_mod_backup', restoreModBackup)
+}
+
+async function restoreModBackup() {
   nativeBusy.value = true
-  installOperation.value = 'mod'
+  setNativeMessage('正在恢复上一版本 PCK...', 'info')
+  try {
+    const result = await bridge.restoreModBackup()
+    const cancelled = origin === 'mod' && !result.success && result.message.startsWith('已取消 Mod 下载')
+    setNativeMessage(result.message, result.success ? 'ok' : cancelled ? 'info' : 'error')
+    await refreshNativeState()
+  } catch (err) {
+    setNativeMessage(`恢复上一版本失败: ${messageOf(err)}`, 'error')
+  } finally {
+    nativeBusy.value = false
+  }
+}
+
+async function runModInstall(origin: 'mod' | 'local_mod') {
+  nativeBusy.value = true
+  installOperation.value = origin
   installProgress.value = {
     stage: 'preparing',
     completedBytes: 0,
     totalBytes: -1,
-    message: '正在准备安装 Mod'
+    message: origin === 'local_mod' ? '正在准备安装本地 PCK' : '正在准备安装 Mod'
   }
-  setNativeMessage('正在安装 Mod...', 'info')
+  setNativeMessage(origin === 'local_mod' ? '正在安装本地 PCK...' : '正在安装 Mod...', 'info')
   try {
-    const result = await bridge.installOrUpdateMod(progress => {
+    const install = origin === 'local_mod' ? bridge.installLocalMod : bridge.installOrUpdateMod
+    const result = await install(progress => {
       installProgress.value = progress
       setNativeMessage(progress.message, 'info')
     })
@@ -436,6 +698,7 @@ async function installOrUpdateMod() {
 
 async function requestAppUpdate() {
   if (nativeBusy.value) return
+  nativeBusy.value = true
   try {
     const permission = await bridge.checkApkInstallPermission()
     if (!permission.granted) {
@@ -448,6 +711,8 @@ async function requestAppUpdate() {
   } catch (err) {
     awaitingApkInstallPermission.value = false
     setNativeMessage(`控制端更新失败: ${messageOf(err)}`, 'error')
+  } finally {
+    if (installOperation.value === null) nativeBusy.value = false
   }
 }
 
@@ -494,7 +759,86 @@ async function startGameAndConnect() {
 
 function toggleConnection() {
   if (isConnected.value || status.value === 'connecting') disconnect()
-  else connect()
+  else connectWithTarget()
+}
+
+function applyTargetUrl(): boolean {
+  const ok = setTargetUrl(targetUrlDraft.value)
+  if (!ok) {
+    targetUrlError.value = '地址格式无效，仅支持 ws:// 或 wss://'
+    return false
+  }
+  targetUrlDraft.value = targetUrl.value
+  targetUrlError.value = ''
+  return true
+}
+
+function connectWithTarget() {
+  if (!applyTargetUrl()) return
+  connect()
+}
+
+async function scanLanAndConnect() {
+  if (isScanningLan.value || isConnected.value || status.value === 'connecting') return
+
+  const generation = ++lanScanGeneration
+  lanScanController?.abort()
+  lanScanController = new AbortController()
+  isScanningLan.value = true
+  lanScanMessage.value = '正在获取本机局域网网段…'
+  lanScanCount.value = 0
+  lanScanTotal.value = 0
+
+  try {
+    const targets = normalizeLanScanTargets(await bridge.getLanScanTargets())
+    if (generation !== lanScanGeneration) return
+
+    const hosts = listLanScanHosts(targets)
+    lanScanTotal.value = hosts.length
+    if (hosts.length === 0) {
+      lanScanMessage.value = '未发现可扫描的局域网 IPv4 网段'
+      return
+    }
+
+    const networkText = targets.networks
+      .map(network => `${network.address}/${network.scanPrefix}`)
+      .join(', ')
+    lanScanMessage.value = `正在扫描 ${networkText || '局域网'} 的 19826 端口…`
+    const found = await discoverLanWsEndpoint(targets, {
+      signal: lanScanController.signal,
+      onProgress: progress => {
+        if (generation === lanScanGeneration) lanScanCount.value = progress.scanned
+      }
+    })
+    if (generation !== lanScanGeneration) return
+    if (!found) {
+      lanScanMessage.value = `扫描完成，未发现 WsCheat 服务（${lanScanCount.value}/${lanScanTotal.value}）`
+      return
+    }
+
+    const url = `ws://${found}:19826/`
+    targetUrlDraft.value = url
+    if (applyTargetUrl()) {
+      lanScanMessage.value = `已发现 WsCheat: ${url}，正在连接…`
+      connect()
+    }
+  } catch (err) {
+    if (generation === lanScanGeneration) {
+      lanScanMessage.value = `扫描失败: ${messageOf(err)}`
+    }
+  } finally {
+    if (generation === lanScanGeneration) isScanningLan.value = false
+    if (generation === lanScanGeneration) lanScanController = null
+  }
+}
+
+function cancelLanScan(showMessage = true) {
+  lanScanGeneration++
+  lanScanController?.abort()
+  lanScanController = null
+  const wasScanning = isScanningLan.value
+  isScanningLan.value = false
+  if (showMessage && wasScanning) lanScanMessage.value = '已取消局域网扫描'
 }
 
 async function toggleOverlay() {
@@ -513,6 +857,32 @@ async function toggleOverlay() {
     overlayStatus.value = await bridge.checkOverlayPermission()
   } catch (err) {
     setNativeMessage(`悬浮窗操作失败: ${messageOf(err)}`, 'error')
+  } finally {
+    nativeBusy.value = false
+  }
+}
+
+async function requestQuickSettingsTile() {
+  if (nativeBusy.value) return
+  nativeBusy.value = true
+  try {
+    const result = await bridge.requestQuickSettingsTile()
+    setNativeMessage(result.message, result.success ? 'ok' : 'error')
+  } catch (err) {
+    setNativeMessage(`添加系统快捷开关失败: ${messageOf(err)}`, 'error')
+  } finally {
+    nativeBusy.value = false
+  }
+}
+
+async function requestNotificationPermission() {
+  if (nativeBusy.value || !notificationPermission.value.supported || notificationPermission.value.granted) return
+  nativeBusy.value = true
+  try {
+    const result = await bridge.requestNotificationPermission()
+    setNativeMessage(result.message, result.success ? 'info' : 'error')
+  } catch (err) {
+    setNativeMessage(`请求通知授权失败: ${messageOf(err)}`, 'error')
   } finally {
     nativeBusy.value = false
   }
@@ -602,8 +972,136 @@ function setRuntimeInactive(message: string, clearBuildId = false) {
   activeProbeMessage.value = message
 }
 
+function runBattleProbes(forceRefresh = false) {
+  if (!isConnected.value) return
+  for (const probe of battleProbeCommands()) {
+    if (battleProbePending.has(probe)) {
+      if (forceRefresh) {
+        battleProbeRefreshQueued.add(probe)
+        probeStates[probe] = { checked: false, available: false, reason: '正在重新探测当前流程' }
+      }
+      continue
+    }
+    startBattleProbe(probe)
+  }
+}
+
+function startBattleProbe(probe: BattleProbeCommand) {
+  clearBattleProbeTimer(probe)
+  battleProbePending.add(probe)
+  probeStates[probe] = { checked: false, available: false, reason: '正在探测当前流程' }
+  battleProbeTimers.set(probe, setTimeout(() => {
+    battleProbeTimers.delete(probe)
+    battleProbePending.delete(probe)
+    battleProbeRefreshQueued.delete(probe)
+    probeStates[probe] = { checked: true, available: false, reason: '探针等待超时，可刷新重试' }
+  }, 8000))
+  if (sendJSON({ cmd: probe })) return
+
+  clearBattleProbeTimer(probe)
+  battleProbePending.delete(probe)
+  battleProbeRefreshQueued.delete(probe)
+  probeStates[probe] = { checked: true, available: false, reason: '探针发送失败，可刷新重试' }
+}
+
+function resolveBattleProbe(probe: BattleProbeCommand, msg: Record<string, unknown>) {
+  // Do not let an expired or disconnected request unlock a new battle context.
+  if (!battleProbePending.has(probe)) return
+  clearBattleProbeTimer(probe)
+  battleProbePending.delete(probe)
+  if (battleProbeRefreshQueued.delete(probe)) {
+    startBattleProbe(probe)
+    return
+  }
+  probeStates[probe] = resolveProbeAvailability(probe, msg)
+}
+
+function battleProbeCommands(): BattleProbeCommand[] {
+  const commands = battleToggles
+    .map(item => item.probe)
+    .filter((probe): probe is BattleProbeCommand => Boolean(probe))
+  return Array.from(new Set<BattleProbeCommand>([...commands, 'instant_win_probe']))
+}
+
+function resetBattleProbes(reason: string) {
+  clearBattleProbeTimers()
+  for (const probe of battleProbeCommands()) {
+    probeStates[probe] = { checked: false, available: false, reason }
+  }
+}
+
+function clearBattleProbeTimer(probe: BattleProbeCommand) {
+  const timer = battleProbeTimers.get(probe)
+  if (timer) clearTimeout(timer)
+  battleProbeTimers.delete(probe)
+}
+
+function clearBattleProbeTimers() {
+  for (const timer of battleProbeTimers.values()) clearTimeout(timer)
+  battleProbeTimers.clear()
+  battleProbePending.clear()
+  battleProbeRefreshQueued.clear()
+}
+
+function toggleUnavailable(action: ToggleAction) {
+  if (!action.probe) return false
+  // Preserve the off path after a level/context change so an active override
+  // cannot become permanently stuck behind an unavailable probe.
+  if (Boolean(gameStatus[action.statusKey])) return false
+  const probe = probeStates[action.probe]
+  return probe?.checked !== true || probe.available === false
+}
+
+function toggleStateText(action: ToggleAction) {
+  if (pending[action.id]) return '等待回包'
+  const probe = action.probe ? probeStates[action.probe] : undefined
+  if (action.probe && probe?.checked !== true) return probe?.reason || '正在探测当前流程'
+  if (probe?.checked && !probe.available) return probe.reason
+  return Boolean(gameStatus[action.statusKey]) ? 'ON' : 'OFF'
+}
+
+function quickActionUnavailable(action: MobileQuickActionDefinition) {
+  const toggle = battleToggles.find(item => item.id === action.id)
+  if (toggle) return toggleUnavailable(toggle)
+  return action.id === 'instant_win' && instantWinUnavailable()
+}
+
+function instantWinUnavailable() {
+  const probe = probeStates.instant_win_probe
+  return probe?.checked !== true || probe.available === false
+}
+
+function instantWinStateText() {
+  if (pending.instant_win) return '等待回包'
+  if (holdingActionId.value === 'instant_win') return '继续按住'
+  const probe = probeStates.instant_win_probe
+  if (probe?.checked !== true) return probe?.reason || '正在探测当前流程'
+  if (!probe.available) return probe.reason
+  return '按住直接胜利'
+}
+
+function beginInstantWinHold() {
+  if (!isConnected.value || pending.instant_win || instantWinUnavailable()) return
+  beginHeldAction('instant_win', () => {
+    if (!instantWinUnavailable()) runCommand('instant_win', { cmd: 'instant_win' })
+  })
+}
+
+function battleToggleStateText(action: ToggleAction) {
+  const state = toggleStateText(action)
+  const prefix = action.experimental ? 'Experimental · ' : ''
+  return `${prefix}${action.note ? `${action.note} · ` : ''}${state}`
+}
+
+function quickActionState(action: MobileQuickActionDefinition) {
+  const toggle = battleToggles.find(item => item.id === action.id)
+  if (toggle) return battleToggleStateText(toggle)
+  if (action.id === 'instant_win') return instantWinStateText()
+  return buttonFeedback(action.id, action.experimental)
+}
+
 function runQuick(action: MobileQuickActionDefinition) {
-  if (pending[action.id]) return
+  if (pending[action.id] || quickActionUnavailable(action)) return
   const payload = buildQuickActionCommand(action, gameStatus)
   if (payload.cmd === 'set_vase_preview_overlay') rememberVasePreviewOverlayPreference(Boolean(payload.enabled))
   runCommand(action.id, payload)
@@ -614,7 +1112,7 @@ function runQuickClick(action: MobileQuickActionDefinition) {
 }
 
 function beginQuickHold(action: MobileQuickActionDefinition) {
-  if (action.tone === 'danger' && !pending[action.id]) {
+  if (action.tone === 'danger' && !pending[action.id] && !quickActionUnavailable(action)) {
     beginHeldAction(action.id, () => runQuick(action))
   }
 }
@@ -670,7 +1168,7 @@ function actionsInQuickCategory(category: string) {
 }
 
 function runToggle(action: ToggleAction) {
-  if (pending[action.id]) return
+  if (pending[action.id] || toggleUnavailable(action)) return
   const enabled = !Boolean(gameStatus[action.statusKey])
   if (action.id === 'vase_preview_overlay') rememberVasePreviewOverlayPreference(enabled)
   runCommand(action.id, action.command(enabled))
@@ -804,6 +1302,156 @@ function runResource(id: string, payload: Record<string, unknown>) {
   runCommand(id, payload)
 }
 
+function refreshBattleState() {
+  if (!isConnected.value) return
+  runCommand('get_status_battle', { cmd: 'get_status' })
+  runBattleProbes(true)
+}
+
+function scheduleSlotProbe() {
+  if (slotProbeDebounce) clearTimeout(slotProbeDebounce)
+  slotProbeDebounce = setTimeout(() => {
+    slotProbeDebounce = null
+    runSlotProbe()
+  }, 100)
+}
+
+function runSlotProbe() {
+  const target = getSlotProbeTarget()
+  if (!target) {
+    resetSlotProbe(isConnected.value ? '进入战斗后探测卡槽能力' : '连接游戏后探测卡槽能力')
+    return
+  }
+  if (slotProbeInFlight) {
+    if (!sameSlotProbeTarget(slotProbeInFlight, target)) {
+      slotProbe.pending = true
+      slotProbe.checked = false
+      slotProbe.replaceAvailable = false
+      slotProbe.countAvailable = false
+      slotProbe.reason = '目标已变化，正在重新探测'
+    }
+    return
+  }
+  startSlotProbe(target)
+}
+
+function refreshSlotProbe() {
+  if (!slotPanelActive.value || slotProbe.pending) return
+  runSlotProbe()
+}
+
+function getSlotProbeTarget(): SlotProbeTarget | null {
+  const name = slotForm.name.trim()
+  if (!slotPanelActive.value || !isConnected.value || gameStatus.slots.length === 0 || !name) return null
+  return { slot: toInt(slotForm.slot, 0), name }
+}
+
+function sameSlotProbeTarget(left: SlotProbeTarget, right: SlotProbeTarget) {
+  return left.slot === right.slot && left.name === right.name
+}
+
+function startSlotProbe(target: SlotProbeTarget) {
+  slotProbeInFlight = target
+  slotProbeResolvedTarget = null
+  slotProbe.pending = true
+  slotProbe.checked = false
+  slotProbe.replaceAvailable = false
+  slotProbe.countAvailable = false
+  slotProbe.reason = '正在探测卡槽能力'
+  if (slotProbeTimer) clearTimeout(slotProbeTimer)
+  slotProbeTimer = setTimeout(() => {
+    slotProbeTimer = null
+    slotProbeInFlight = null
+    slotProbeResolvedTarget = null
+    slotProbe.pending = false
+    slotProbe.checked = true
+    slotProbe.replaceAvailable = false
+    slotProbe.countAvailable = false
+    slotProbe.reason = '卡槽能力探测超时，可重新探测'
+  }, 8000)
+  if (sendJSON({ cmd: 'slot_mutation_probe', slot: target.slot, name: target.name })) return
+
+  if (slotProbeTimer) clearTimeout(slotProbeTimer)
+  slotProbeTimer = null
+  slotProbeInFlight = null
+  slotProbeResolvedTarget = null
+  slotProbe.pending = false
+  slotProbe.checked = true
+  slotProbe.replaceAvailable = false
+  slotProbe.countAvailable = false
+  slotProbe.reason = '卡槽能力探针发送失败，可重新探测'
+}
+
+function resolveSlotProbe(msg: Record<string, unknown>) {
+  const inFlight = slotProbeInFlight
+  if (!inFlight) return
+  const data = isRecord(msg.data) ? msg.data : null
+  const requested = data && isRecord(data.requested) ? data.requested : null
+  if (requested) {
+    const requestedTarget = { slot: Number(requested.slot), name: String(requested.name || '') }
+    if (!sameSlotProbeTarget(inFlight, requestedTarget)) return
+  }
+  if (slotProbeTimer) clearTimeout(slotProbeTimer)
+  slotProbeTimer = null
+  slotProbeInFlight = null
+  slotProbe.pending = false
+
+  const currentTarget = getSlotProbeTarget()
+  if (!currentTarget || !sameSlotProbeTarget(inFlight, currentTarget)) {
+    if (currentTarget) startSlotProbe(currentTarget)
+    else resetSlotProbe('打开卡槽页后探测卡槽能力')
+    return
+  }
+  if (msg.status !== 'ok' || !data) {
+    slotProbeResolvedTarget = inFlight
+    slotProbe.checked = true
+    slotProbe.replaceAvailable = false
+    slotProbe.countAvailable = false
+    slotProbe.reason = String(msg.message || '卡槽能力探测失败')
+    return
+  }
+
+  const feasibility = isRecord(data.feasibility) ? data.feasibility : {}
+  const replace = isRecord(feasibility.set_slot_replace_via_reinit)
+    && feasibility.set_slot_replace_via_reinit.possible === true
+  const count = isRecord(feasibility.set_slot_count_runtime)
+    && feasibility.set_slot_count_runtime.possible === true
+  slotProbeResolvedTarget = inFlight
+  slotProbe.checked = true
+  slotProbe.replaceAvailable = replace
+  slotProbe.countAvailable = count
+  slotProbe.reason = replace && count
+    ? '原生替换与运行时扩槽可用'
+    : !replace && !count
+      ? '当前流程不支持卡槽替换或扩槽'
+      : !replace
+        ? '当前槽位或目标卡不支持原生替换'
+        : '当前 SeedBank 不支持运行时扩槽'
+}
+
+function resetSlotProbe(reason: string) {
+  if (slotProbeTimer) clearTimeout(slotProbeTimer)
+  if (slotProbeDebounce) clearTimeout(slotProbeDebounce)
+  slotProbeTimer = null
+  slotProbeDebounce = null
+  slotProbeInFlight = null
+  slotProbeResolvedTarget = null
+  slotProbe.pending = false
+  slotProbe.checked = false
+  slotProbe.replaceAvailable = false
+  slotProbe.countAvailable = false
+  slotProbe.reason = reason
+}
+
+function clearSlotProbeTimers() {
+  if (slotProbeTimer) clearTimeout(slotProbeTimer)
+  if (slotProbeDebounce) clearTimeout(slotProbeDebounce)
+  slotProbeTimer = null
+  slotProbeDebounce = null
+  slotProbeInFlight = null
+  slotProbeResolvedTarget = null
+}
+
 function applySlot(slot: SlotInfo) {
   slotForm.slot = String(slot.slot)
   slotForm.name = slot.name
@@ -812,6 +1460,10 @@ function applySlot(slot: SlotInfo) {
 }
 
 function applySlotReplace() {
+  if (slotProbe.pending || !slotProbe.checked || !slotProbe.replaceAvailable) {
+    setFeedback('set_slot', slotProbe.reason || '卡槽能力尚未确认')
+    return
+  }
   const sent = runCommand('set_slot', {
     cmd: 'set_slot',
     slot: toInt(slotForm.slot, 0),
@@ -837,6 +1489,10 @@ function applySlotCooldown() {
 }
 
 function applySlotCount() {
+  if (slotProbe.pending || !slotProbe.checked || !slotProbe.countAvailable) {
+    setFeedback('set_slot_count', slotProbe.reason || '卡槽能力尚未确认')
+    return
+  }
   const count = clamp(toInt(slotForm.count, 7), 1, 16)
   if (gameStatus.slots.length === 0 || count <= gameStatus.slots.length) {
     setNativeMessage('仅支持扩展现有卡槽，目标数量必须大于当前数量', 'error')
@@ -1056,11 +1712,26 @@ function formatBytes(value: number) {
           <button
             data-testid="main-action"
             @click="runMainAction"
-            :disabled="nativeBusy || status === 'connecting' || activeProbePending"
+            :disabled="modFileOperationBusy || status === 'connecting' || activeProbePending"
             class="min-h-12 flex-1 rounded-lg bg-blue-600 px-4 py-3 text-base font-semibold text-white active:bg-blue-700 disabled:opacity-50"
           >
             {{ mainActionLabel }}
           </button>
+          <button
+            v-if="!storage.granted"
+            data-testid="storage-all-files"
+            type="button"
+            class="min-h-12 shrink-0 rounded-lg bg-gray-800 px-3 py-2 text-xs font-medium text-gray-200 active:bg-gray-700"
+            @click="requestAllFilesStoragePermission"
+          >所有文件</button>
+          <button
+            v-if="storage.granted && bridge.platform === 'android'"
+            data-testid="local-mod-select"
+            type="button"
+            class="min-h-12 shrink-0 rounded-lg bg-gray-800 px-3 py-2 text-xs font-medium text-gray-200 active:bg-gray-700 disabled:opacity-50"
+            :disabled="modFileOperationBusy"
+            @click="requestLocalModFile"
+          >本地 PCK</button>
           <button
             @click="toggleConnection"
             class="min-h-12 rounded-lg px-4 py-3 text-sm font-medium text-white"
@@ -1069,9 +1740,110 @@ function formatBytes(value: number) {
             {{ isConnected || status === 'connecting' ? '断开' : '连接' }}
           </button>
         </div>
-        <div class="mt-3 rounded border border-gray-800 bg-gray-950 px-3 py-2">
-          <p class="text-xs text-gray-500">WS</p>
-          <p class="mt-1 break-all font-mono text-xs text-gray-300">{{ targetUrl }}</p>
+        <div
+          v-if="storage.granted && bridge.platform === 'android' && localModSource.selected"
+          class="mt-2 flex items-center gap-2 border-t border-gray-800 pt-2"
+        >
+          <p class="min-w-0 flex-1 truncate text-xs text-gray-400" :title="localModSource.message">
+            {{ localModSource.displayName }} · {{ formatBytes(localModSource.size) }}
+          </p>
+          <button
+            data-testid="local-mod-install"
+            type="button"
+            class="mobile-button blue shrink-0"
+            :disabled="modFileOperationBusy"
+            @click="installLocalMod"
+          >安装本地</button>
+        </div>
+        <div
+          v-if="storage.granted && bridge.platform === 'android' && modDownloadResume.available"
+          class="mt-2 flex items-center gap-2 border-t border-gray-800 pt-2"
+        >
+          <p class="min-w-0 flex-1 truncate text-xs text-cyan-300" :title="modDownloadResume.message">
+            {{ modDownloadResume.message }} · {{ formatBytes(modDownloadResume.downloadedBytes) }}
+          </p>
+          <span class="shrink-0 text-xs text-cyan-400">{{ modDownloadResume.version || '当前版本' }}</span>
+        </div>
+        <div
+          v-if="storage.granted && bridge.platform === 'android' && modStatus.installed"
+          class="mt-2 flex items-center gap-2 border-t border-gray-800 pt-2"
+        >
+          <p class="min-w-0 flex-1 truncate text-xs text-gray-400" :title="modExport.message">
+            <template v-if="modExport.state === 'complete'">
+              {{ modExport.displayName }} · {{ formatBytes(modExport.size) }} · 已校验
+            </template>
+            <template v-else>{{ modExport.message }}</template>
+          </p>
+          <button
+            data-testid="mod-export"
+            type="button"
+            class="mobile-button gray shrink-0"
+            :disabled="modFileOperationBusy"
+            @click="requestModExport"
+          >{{ modExport.state === 'selecting' ? '选择中' : modExport.state === 'exporting' ? '导出中' : '导出当前 PCK' }}</button>
+        </div>
+        <div
+          v-if="storage.granted && bridge.platform === 'android' && modBackup.available"
+          class="mt-2 flex items-center gap-2 border-t border-gray-800 pt-2"
+        >
+          <p class="min-w-0 flex-1 truncate text-xs text-amber-300" :title="modBackup.message">
+            {{ modBackup.message }}
+          </p>
+          <button
+            data-testid="mod-backup-restore"
+            type="button"
+            class="mobile-button warn shrink-0"
+            :disabled="modFileOperationBusy"
+            @pointerdown.prevent="beginModBackupRestore"
+            @pointerup.prevent="cancelHeldAction"
+            @pointercancel="cancelHeldAction"
+            @pointerleave="cancelHeldAction"
+          >{{ holdingActionId === 'restore_mod_backup' ? '继续按住' : '按住恢复上一版' }}</button>
+        </div>
+        <div class="mt-3 space-y-2 rounded border border-gray-800 bg-gray-950 p-3">
+          <div class="flex items-center gap-2">
+            <label for="mobile-ws-target" class="shrink-0 text-xs text-gray-500">WS</label>
+            <input
+              id="mobile-ws-target"
+              v-model="targetUrlDraft"
+              data-testid="ws-target-input"
+              type="text"
+              inputmode="url"
+              autocomplete="off"
+              :disabled="isConnected || status === 'connecting' || isScanningLan"
+              placeholder="ws://127.0.0.1:19826"
+              class="min-w-0 flex-1 rounded border border-gray-800 bg-gray-900 px-2 py-2 font-mono text-xs text-gray-200 outline-none focus:border-blue-600 disabled:opacity-50"
+              @keydown.enter.prevent="connectWithTarget"
+            />
+            <button
+              data-testid="ws-target-apply"
+              class="mobile-button blue shrink-0"
+              :disabled="isConnected || status === 'connecting' || isScanningLan || !targetUrlDraft.trim()"
+              @click="connectWithTarget"
+            >连接地址</button>
+          </div>
+          <div class="flex items-center gap-2">
+            <p class="min-w-0 flex-1 break-all font-mono text-[11px] text-gray-500">当前：{{ targetUrl }}</p>
+            <button
+              data-testid="lan-scan"
+              class="mobile-button green shrink-0"
+              :disabled="isConnected || status === 'connecting' || isScanningLan"
+              @click="scanLanAndConnect"
+            >{{ isScanningLan ? '扫描中…' : '扫描局域网' }}</button>
+            <button
+              v-if="isScanningLan"
+              data-testid="lan-scan-cancel"
+              class="mobile-button red shrink-0"
+              @click="cancelLanScan()"
+            >取消</button>
+          </div>
+          <p v-if="targetUrlError" class="text-[11px] text-red-400">{{ targetUrlError }}</p>
+          <p v-else-if="lanScanMessage" class="text-[11px] text-emerald-300">
+            {{ lanScanMessage }}
+            <span v-if="isScanningLan && lanScanTotal > 0" class="font-mono text-emerald-400">
+              {{ lanScanCount }}/{{ lanScanTotal }}
+            </span>
+          </p>
         </div>
         <div class="mt-3 flex items-center gap-2 rounded border border-gray-800 bg-gray-950 p-2">
           <div class="min-w-0 flex-1 px-1">
@@ -1114,6 +1886,22 @@ function formatBytes(value: number) {
               @change="applyOverlaySettings"
             />
           </label>
+          <div v-if="notificationPermission.supported && !notificationPermission.granted" class="flex items-center gap-2 rounded border border-amber-900 bg-amber-950/40 p-2">
+            <span class="min-w-0 flex-1 text-xs text-amber-200">通知操作未授权</span>
+            <button
+              data-testid="notification-permission"
+              class="mobile-button warn shrink-0"
+              :disabled="nativeBusy"
+              @click="requestNotificationPermission"
+            >允许通知</button>
+          </div>
+          <button
+            v-if="bridge.platform === 'android'"
+            data-testid="quick-settings-tile"
+            class="mobile-button gray w-full"
+            :disabled="nativeBusy"
+            @click="requestQuickSettingsTile"
+          >添加系统快捷开关</button>
         </div>
         <div
           v-if="installProgress"
@@ -1127,9 +1915,18 @@ function formatBytes(value: number) {
         >
           <div class="flex items-start justify-between gap-3 text-xs">
             <span class="min-w-0 break-words text-gray-200">{{ installProgress.message }}</span>
-            <span class="shrink-0 tabular-nums text-gray-400">
-              {{ installProgressPercent === null ? installProgressDetail : `${installProgressPercent}%` }}
-            </span>
+            <div class="flex shrink-0 items-center gap-2">
+              <span class="tabular-nums text-gray-400">
+                {{ installProgressPercent === null ? installProgressDetail : `${installProgressPercent}%` }}
+              </span>
+              <button
+                v-if="canCancelRemoteModInstall"
+                data-testid="mod-install-cancel"
+                type="button"
+                class="rounded bg-red-800 px-2 py-1 text-[11px] font-semibold text-white active:bg-red-900"
+                @click="cancelModInstall"
+              >取消下载</button>
+            </div>
           </div>
           <div class="h-1.5 overflow-hidden rounded bg-gray-800">
             <div
@@ -1215,12 +2012,12 @@ function formatBytes(value: number) {
             @pointerup="cancelHeldAction"
             @pointercancel="cancelHeldAction"
             @pointerleave="cancelHeldAction"
-            :disabled="!isConnected || pending[action.id]"
+            :disabled="!isConnected || pending[action.id] || quickActionUnavailable(action)"
             class="min-h-14 rounded-lg border px-3 py-2 text-left text-sm font-medium disabled:opacity-60"
             :class="actionClass(action.tone)"
           >
             <span>{{ action.label }}</span>
-            <span class="mt-1 block text-xs opacity-70">{{ buttonFeedback(action.id, action.experimental) }}</span>
+            <span class="mt-1 block text-xs opacity-70">{{ quickActionState(action) }}</span>
           </button>
         </div>
       </section>
@@ -1257,7 +2054,7 @@ function formatBytes(value: number) {
             v-for="action in battleToggles"
             :key="action.id"
             @click="runToggle(action)"
-            :disabled="!isConnected || pending[action.id]"
+            :disabled="!isConnected || pending[action.id] || toggleUnavailable(action)"
             class="min-h-16 rounded-lg border px-3 py-2 text-left text-sm disabled:opacity-45"
             :class="Boolean(gameStatus[action.statusKey])
               ? 'border-emerald-600 bg-emerald-950 text-emerald-100'
@@ -1265,21 +2062,21 @@ function formatBytes(value: number) {
           >
             <span class="font-medium">{{ action.label }}</span>
             <span class="mt-1 block text-xs opacity-70">
-              {{ action.experimental ? 'Experimental · ' : '' }}{{ action.note || (pending[action.id] ? '已排队' : Boolean(gameStatus[action.statusKey]) ? 'ON' : 'OFF') }}
+              {{ battleToggleStateText(action) }}
             </span>
           </button>
         </div>
         <div class="mt-3 grid grid-cols-2 gap-2">
           <button
             class="mobile-button red"
-            :disabled="!isConnected || pending.instant_win"
-            @pointerdown.prevent="beginHeldCommand('instant_win', { cmd: 'instant_win' })"
+            :disabled="!isConnected || pending.instant_win || instantWinUnavailable()"
+            @pointerdown.prevent="beginInstantWinHold"
             @pointerup.prevent="cancelHeldAction"
             @pointercancel="cancelHeldAction"
             @pointerleave="cancelHeldAction"
-          >{{ pending.instant_win ? '等待回包' : holdingActionId === 'instant_win' ? '继续按住' : '按住直接胜利' }}</button>
+          >{{ instantWinStateText() }}</button>
           <button class="mobile-button warn" :disabled="!isConnected || pending.clear_craters" @click="runCommand('clear_craters', { cmd: 'clear_craters' })">{{ pending.clear_craters ? '等待回包' : '清除弹坑' }}</button>
-          <button class="mobile-button gray" :disabled="!isConnected || pending.get_status_battle" @click="runCommand('get_status_battle', { cmd: 'get_status' })">{{ pending.get_status_battle ? '等待回包' : '刷新状态' }}</button>
+          <button class="mobile-button gray" :disabled="!isConnected || pending.get_status_battle" @click="refreshBattleState">{{ pending.get_status_battle ? '等待回包' : '刷新状态与能力' }}</button>
         </div>
       </section>
 
@@ -1289,6 +2086,20 @@ function formatBytes(value: number) {
           <button class="mobile-button gray flex-1" :disabled="!isConnected || cardCatalog.loading.value" @click="cardCatalog.refresh">{{ cardCatalog.loading.value ? '加载中' : '刷新卡牌' }}</button>
         </div>
         <p class="rounded bg-gray-950 px-3 py-2 text-xs text-gray-500">{{ cardCatalog.message.value }}</p>
+        <div class="flex min-w-0 items-stretch gap-2">
+          <p
+            class="min-w-0 flex-1 rounded bg-gray-950 px-3 py-2 text-xs text-emerald-300"
+            :class="slotProbe.checked && (!slotProbe.replaceAvailable || !slotProbe.countAvailable) ? 'text-amber-300' : ''"
+          >{{ slotProbe.reason }}</p>
+          <button
+            type="button"
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-gray-800 text-gray-300 disabled:opacity-40"
+            title="重新探测卡槽能力"
+            aria-label="重新探测卡槽能力"
+            :disabled="!isConnected || slotProbe.pending"
+            @click="refreshSlotProbe"
+          ><RefreshCw :size="16" /></button>
+        </div>
         <div v-if="recentCards.length" class="flex gap-1.5 overflow-x-auto pb-1">
           <button
             v-for="card in recentCards"
@@ -1321,10 +2132,10 @@ function formatBytes(value: number) {
           <input v-model="slotForm.cooldown" inputmode="decimal" class="mobile-input" placeholder="冷却秒" />
         </div>
         <div class="grid grid-cols-2 gap-2">
-          <button class="mobile-button blue" :disabled="!isConnected || pending.set_slot" @click="applySlotReplace">{{ pending.set_slot ? '等待回包' : '替换卡槽' }}</button>
+          <button class="mobile-button blue" :disabled="!isConnected || pending.set_slot || slotProbe.pending || !slotProbe.checked || !slotProbe.replaceAvailable" @click="applySlotReplace">{{ pending.set_slot ? '等待回包' : slotProbe.pending || !slotProbe.checked ? '探测中' : '替换卡槽' }}</button>
           <button class="mobile-button blue" :disabled="!isConnected || pending.set_packet_cost" @click="applySlotCost">{{ pending.set_packet_cost ? '等待回包' : '改费用' }}</button>
           <button class="mobile-button blue" :disabled="!isConnected || pending.set_packet_cooldown" @click="applySlotCooldown">{{ pending.set_packet_cooldown ? '等待回包' : '改冷却' }}</button>
-          <button class="mobile-button warn" :disabled="!isConnected || pending.set_slot_count || gameStatus.slots.length === 0" @click="applySlotCount">{{ pending.set_slot_count ? '等待回包' : '扩展格数' }}</button>
+          <button class="mobile-button warn" :disabled="!isConnected || pending.set_slot_count || gameStatus.slots.length === 0 || slotProbe.pending || !slotProbe.checked || !slotProbe.countAvailable" @click="applySlotCount">{{ pending.set_slot_count ? '等待回包' : slotProbe.pending || !slotProbe.checked ? '探测中' : '扩展格数' }}</button>
         </div>
       </section>
 

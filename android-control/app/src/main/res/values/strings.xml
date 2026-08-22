@@ -4,4 +4,6 @@
     <string name="overlay_title_compact">WsCheat  ·  拖动此处</string>
     <string name="overlay_title_workspace">WsCheat  ·  工作台</string>
     <string name="share_logs_title">分享 WsCheat 日志</string>
+    <string name="quick_settings_tile_label">WsCheat 悬浮窗</string>
+    <string name="quick_settings_tile_active_label">WsCheat 悬浮窗已开启</string>
 </resources>

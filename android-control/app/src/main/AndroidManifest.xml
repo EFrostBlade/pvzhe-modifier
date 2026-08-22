@@ -28,10 +28,26 @@
             android:name=".MainActivity"
             android:configChanges="keyboardHidden|orientation|screenSize|uiMode"
             android:exported="true"
+            android:launchMode="singleTop"
             android:screenOrientation="fullUser">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/x-godot-pck" />
+                <data android:mimeType="application/vnd.godot.pck" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/x-godot-pck" />
+                <data android:mimeType="application/vnd.godot.pck" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
         <service
@@ -41,6 +57,16 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="game companion floating controls" />
+        </service>
+        <service
+            android:name=".OverlayQuickSettingsTileService"
+            android:exported="true"
+            android:icon="@drawable/app_icon"
+            android:label="@string/quick_settings_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
         <provider
             android:name="androidx.core.content.FileProvider"

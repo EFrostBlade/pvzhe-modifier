@@ -2,9 +2,15 @@ import type {
   ApkInstallPermissionStatus,
   AppInfo,
   GamePackageInfo,
+  LanScanTargets,
+  LocalModSourceStatus,
+  ModBackupStatus,
+  ModDownloadResumeStatus,
+  ModExportStatus,
   ModInstallProgress,
   ModStatus,
   NativeResult,
+  NotificationPermissionStatus,
   OverlayPermissionStatus,
   OverlaySettings,
   PlatformBridge,
@@ -21,6 +27,7 @@ interface AndroidNativeResponse<T> {
 type AndroidNative = {
   invoke?(requestJson: string): string
   invokeAsync?(requestJson: string): void
+  cancelModInstall?(): boolean
 }
 
 declare global {
@@ -108,19 +115,41 @@ export const androidBridge: PlatformBridge = {
   getAppInfo: () => invokeAndroid<AppInfo>('getAppInfo'),
   installOrUpdateApp: onProgress => invokeAndroid<NativeResult>('installOrUpdateApp', {}, onProgress),
   getModStatus: () => invokeAndroid<ModStatus>('getModStatus'),
+  getModBackupStatus: () => invokeAndroid<ModBackupStatus>('getModBackupStatus'),
+  getModDownloadResumeStatus: () => invokeAndroid<ModDownloadResumeStatus>('getModDownloadResumeStatus'),
+  getModExportStatus: () => invokeAndroid<ModExportStatus>('getModExportStatus'),
   installOrUpdateMod: onProgress => invokeAndroid<NativeResult>('installOrUpdateMod', {}, onProgress),
+  cancelModInstall: () => {
+    const native = window.AndroidWsCheat
+    if (!native?.cancelModInstall) return Promise.resolve(false)
+    try {
+      return Promise.resolve(native.cancelModInstall())
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  },
+  getLocalModSource: () => invokeAndroid<LocalModSourceStatus>('getLocalModSource'),
+  openLocalModFilePicker: () => invokeAndroid<void>('openLocalModFilePicker'),
+  installLocalMod: onProgress => invokeAndroid<NativeResult>('installLocalMod', {}, onProgress),
+  restoreModBackup: () => invokeAndroid<NativeResult>('restoreModBackup'),
+  openModExportFilePicker: () => invokeAndroid<void>('openModExportFilePicker'),
   checkStoragePermission: () => invokeAndroid<StoragePermissionStatus>('checkStoragePermission'),
   openStoragePermissionSettings: () => invokeAndroid<void>('openStoragePermissionSettings'),
+  openModStorageDirectoryPicker: () => invokeAndroid<void>('openModStorageDirectoryPicker'),
   checkApkInstallPermission: () => invokeAndroid<ApkInstallPermissionStatus>('checkApkInstallPermission'),
   openApkInstallPermissionSettings: () => invokeAndroid<void>('openApkInstallPermissionSettings'),
+  checkNotificationPermission: () => invokeAndroid<NotificationPermissionStatus>('checkNotificationPermission'),
+  requestNotificationPermission: () => invokeAndroid<NativeResult>('requestNotificationPermission'),
   checkOverlayPermission: () => invokeAndroid<OverlayPermissionStatus>('checkOverlayPermission'),
   getOverlaySettings: () => invokeAndroid<OverlaySettings>('getOverlaySettings'),
   updateOverlaySettings: settings => invokeAndroid<NativeResult>('updateOverlaySettings', { ...settings }),
   openOverlayPermissionSettings: () => invokeAndroid<void>('openOverlayPermissionSettings'),
   startOverlay: () => invokeAndroid<NativeResult>('startOverlay'),
   stopOverlay: () => invokeAndroid<NativeResult>('stopOverlay'),
+  requestQuickSettingsTile: () => invokeAndroid<NativeResult>('requestQuickSettingsTile'),
   launchGame: () => invokeAndroid<NativeResult>('launchGame'),
   copyText: text => invokeAndroid<void>('copyText', { text }),
   shareText: text => invokeAndroid<void>('shareText', { text }),
-  listGamePackages: () => invokeAndroid<GamePackageInfo[]>('listGamePackages')
+  listGamePackages: () => invokeAndroid<GamePackageInfo[]>('listGamePackages'),
+  getLanScanTargets: () => invokeAndroid<LanScanTargets>('getLanScanTargets')
 }

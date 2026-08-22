@@ -17,9 +17,14 @@ export interface OverlayNativeApi {
   close(): void
   getSettings(): string
   updateSettings(size: string, opacity: number): void
+  getNotificationQuickAction(): string
+  updateNotificationQuickAction(actionId: string, label: string): void
+  takeNotificationQuickActions(): string
+  reportNotificationQuickAction(text: string): void
   setInputFocus(enabled: boolean): void
   setWindowMode(mode: OverlayWindowMode): void
   getWindowState(): string
+  getLanScanTargets(): string
   copyText(text: string): void
   shareText(text: string): void
 }
@@ -33,6 +38,7 @@ declare global {
 
   interface WindowEventMap {
     'wscheat:window-mode': CustomEvent<OverlayWindowState>
+    'wscheat:notification-action-pending': Event
   }
 }
 
