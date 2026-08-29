@@ -15,8 +15,8 @@ const crypto = require('crypto')
 if (process.argv.includes('--help') || process.argv.includes('-h')) {
   console.log(`Usage: npm run publish:server-update -- [publicDir]
 
-Copies release/latest.yml, the versioned installer, its .blockmap, WsCheat.pck,
-  the configured DLL patch payload, and its gameplay profile to publicDir.
+Copies release/latest.yml, the versioned installer, its .blockmap, and the
+  PC/Android shared WsCheat.pmod to publicDir.
 If server/config.toml contains [download].public_base_url, installer URLs in
 latest.yml are rewritten to that Caddy download base.
 
@@ -91,61 +91,15 @@ function resolvePublicPath(url) {
 }
 
 function syncRuntimeArtifacts() {
-  const modSource = process.env.PVZHE_WSCHEAT_PCK || path.join(modRoot, 'WsCheat.pck')
-  const expectedModHash = readConfigSectionValue('mod', 'sha256')
-  const modPublicPath = resolvePublicPath(readConfigSectionValue('mod', 'download_url')) || 'WsCheat.pck'
-  copyVerified(modSource, path.join(publicDir, modPublicPath), expectedModHash, 'WsCheat.pck')
-
-  const payloadUrl = readConfigSectionValue('dll_patch.files.payload_dll', 'url')
-  const payloadPublicPath = resolvePublicPath(payloadUrl)
-  const payloadVersion = readConfigSectionValue('dll_patch', 'version') || 'current'
-  const payloadRelativePath = payloadPublicPath || `dll-patch/${payloadVersion}/WsCheat.Patches.dll`
-  const payloadReleaseVersion = path.basename(path.dirname(payloadRelativePath))
-  const payloadCandidates = [
-    process.env.PVZHE_WSCHEAT_PAYLOAD,
-    path.join(modRoot, 'tools', 'dll_patch_probe', 'releases', payloadReleaseVersion, 'WsCheat.Patches.dll'),
-    path.join(modRoot, 'tools', 'dll_patch_probe', 'releases', payloadVersion, 'WsCheat.Patches.dll'),
-    path.join(modRoot, 'tools', 'dll_patch_probe', 'bin', 'Release', 'net9.0', 'WsCheat.Patches.dll')
-  ].filter(Boolean)
-  const payloadSource = payloadCandidates.find(candidate => fs.existsSync(candidate))
-  const expectedPayloadHash = readConfigSectionValue('dll_patch.files.payload_dll', 'sha256')
-  if (!payloadSource) fail(`missing DLL payload source file (version ${payloadVersion})`)
+  const pmodSource = process.env.PVZHE_WSCHEAT_PMOD || path.join(modRoot, 'WsCheat.pmod')
+  const expectedPmodHash = readConfigSectionValue('pmod', 'sha256')
+  const pmodPublicPath = resolvePublicPath(readConfigSectionValue('pmod', 'download_url'))
+  if (!pmodPublicPath) fail('pmod.download_url must point below /public/')
   copyVerified(
-    payloadSource,
-    path.join(publicDir, payloadRelativePath),
-    expectedPayloadHash,
-    'WsCheat.Patches.dll'
-  )
-
-  const profileUrl = readConfigSectionValue('dll_patch.files.patch_profile', 'url')
-  const profilePublicPath = resolvePublicPath(profileUrl) || `dll-patch/${payloadVersion}/WsCheat.GameplayPatchProfile.json`
-  const profileCandidates = [
-    process.env.PVZHE_WSCHEAT_PATCH_PROFILE,
-    path.join(
-      modRoot,
-      'tools',
-      'dll_patch_probe',
-      'releases',
-      payloadReleaseVersion,
-      'WsCheat.GameplayPatchProfile.json'
-    ),
-    path.join(modRoot, 'tools', 'dll_patch_probe', 'profiles', `${payloadReleaseVersion}.json`),
-    path.join(
-      modRoot,
-      'tools',
-      'dll_patch_probe',
-      'releases',
-      payloadVersion,
-      'WsCheat.GameplayPatchProfile.json'
-    )
-  ].filter(Boolean)
-  const profileSource = profileCandidates.find(candidate => fs.existsSync(candidate))
-  if (!profileSource) fail(`missing gameplay patch profile source file (version ${payloadVersion})`)
-  copyVerified(
-    profileSource,
-    path.join(publicDir, profilePublicPath),
-    readConfigSectionValue('dll_patch.files.patch_profile', 'sha256'),
-    'WsCheat.GameplayPatchProfile.json'
+    pmodSource,
+    path.join(publicDir, pmodPublicPath),
+    expectedPmodHash,
+    'WsCheat.pmod'
   )
 }
 

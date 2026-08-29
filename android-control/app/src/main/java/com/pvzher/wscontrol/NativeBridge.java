@@ -42,11 +42,16 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class NativeBridge {
     private static final int STORAGE_PERMISSION_REQUEST_CODE = 19827;
@@ -64,7 +69,7 @@ public class NativeBridge {
     private static final String PREF_LOCAL_MOD_SELECTION_MESSAGE = "local_mod_selection_message";
     private static final String PREF_LOCAL_MOD_IS_CACHED = "local_mod_is_cached";
     private static final String EXTERNAL_LOCAL_MOD_DIRECTORY = "external-local-mod";
-    private static final String EXTERNAL_LOCAL_MOD_FILE = "WsCheat-external.pck";
+    private static final String EXTERNAL_LOCAL_MOD_FILE = "WsCheat-external.pmod";
     private static final String PREF_MOD_EXPORT_STATE = "mod_export_state";
     private static final String PREF_MOD_EXPORT_MESSAGE = "mod_export_message";
     private static final String PREF_MOD_EXPORT_FILE_NAME = "mod_export_file_name";
@@ -75,7 +80,20 @@ public class NativeBridge {
     private static final String EDITOR_UPDATE_STAGE_SUFFIX = ".tmp.apk";
     private static final String APK_MIME_TYPE = "application/vnd.android.package-archive";
     private static final long UPDATE_CACHE_MS = 30_000;
-    private static final String MOD_GAME_PACKAGE = "fbwsgame.PlantsVsZombies";
+    private static final String MOD_GAME_PACKAGE = "xvwugame.PlantsVsZombies";
+    private static final String PMOD_INSTALL_ACTION =
+            "xvwugame.PlantsVsZombies.action.INSTALL_PMOD";
+    private static final String PMOD_MIME_TYPE = "application/vnd.pvzhybrid.pmod";
+    private static final String EXPECTED_MOD_ID = "frostblade.wscheat";
+    private static final String PMOD_HANDOFF_DIRECTORY = "ModHandoff";
+    private static final String PMOD_HANDOFF_FILE = "WsCheat.pmod";
+    private static final String BUNDLED_PMOD_ASSET = "bundled/WsCheat.pmod";
+    private static final long MAX_PMOD_BYTES = 512L * 1024L * 1024L;
+    private static final long MAX_UPDATE_METADATA_BYTES = 1024L * 1024L;
+    private static final long MAX_ERROR_BODY_BYTES = 64L * 1024L;
+    private static final String PREF_LAST_HANDOFF_SHA256 = "last_pmod_handoff_sha256";
+    private static final String PREF_LAST_HANDOFF_VERSION = "last_pmod_handoff_version";
+    private static final String PREF_LAST_HANDOFF_AT = "last_pmod_handoff_at";
     private static final String[] GAME_PACKAGES = new String[] {
             MOD_GAME_PACKAGE
     };
@@ -146,24 +164,36 @@ public class NativeBridge {
                 case "getModDownloadResumeStatus":
                     data = getModDownloadResumeStatus();
                     break;
+                case "checkModCompatibility":
+                    data = checkModCompatibility(params);
+                    break;
                 case "installOrUpdateMod":
-                    data = installOrUpdateMod(progress);
+                    data = installOrUpdateMod(
+                            progress,
+                            params != null && params.optBoolean("allowUnsupportedGameVersion", false),
+                            params == null ? "" : params.optString("confirmedGameVersion", ""),
+                            params == null ? "" : params.optString("confirmedPackageSha256", "")
+                    );
                     break;
                 case "getLocalModSource":
                     data = getLocalModSource();
                     break;
                 case "installLocalMod":
-                    data = installLocalMod(progress);
+                    data = installLocalMod(
+                            progress,
+                            params != null && params.optBoolean("allowUnsupportedGameVersion", false),
+                            params == null ? "" : params.optString("confirmedGameVersion", ""),
+                            params == null ? "" : params.optString("confirmedPackageSha256", "")
+                    );
                     break;
                 case "getModExportStatus":
                     data = getModExportStatus();
                     break;
                 case "openModExportFilePicker":
-                    openModExportFilePicker();
-                    data = JSONObject.NULL;
+                    data = result(false, "旧 PCK 导出流程已停用", "");
                     break;
                 case "restoreModBackup":
-                    data = restoreModBackup();
+                    data = result(false, "pmod 回退由游戏内 Mod 管理器处理", "");
                     break;
                 case "installOrUpdateApp":
                     data = installOrUpdateApp(progress);
@@ -172,12 +202,10 @@ public class NativeBridge {
                     data = checkStoragePermission();
                     break;
                 case "openStoragePermissionSettings":
-                    openStoragePermissionSettings();
-                    data = JSONObject.NULL;
+                    data = result(false, "pmod 交付不需要共享存储权限", "");
                     break;
                 case "openModStorageDirectoryPicker":
-                    openModStorageDirectoryPicker();
-                    data = JSONObject.NULL;
+                    data = result(false, "pmod 交付不使用共享存储 Mod 目录", "");
                     break;
                 case "openLocalModFilePicker":
                     openLocalModFilePicker();
@@ -231,9 +259,6 @@ public class NativeBridge {
                     break;
                 case "listGamePackages":
                     data = listGamePackages();
-                    break;
-                case "getLanScanTargets":
-                    data = getLanScanTargets();
                     break;
                 default:
                     throw new IllegalArgumentException("未知 NativeBridge 方法: " + method);
@@ -319,21 +344,9 @@ public class NativeBridge {
 
     private JSONObject checkStoragePermission() throws JSONException {
         JSONObject data = new JSONObject();
-        if (hasDirectModStoragePermission()) {
-            data.put("granted", true);
-            data.put("mode", "manage_all_files");
-            data.put("message", "已授权所有文件访问");
-            return data;
-        }
-        if (getSafModDirectory() != null) {
-            data.put("granted", true);
-            data.put("mode", "saf");
-            data.put("message", "已授权 PVZHybridR/Mods 目录");
-            return data;
-        }
-        data.put("granted", false);
+        data.put("granted", true);
         data.put("mode", "none");
-        data.put("message", lastSafSelectionMessage());
+        data.put("message", "pmod 由游戏导入，无需共享存储权限");
         return data;
     }
 
@@ -447,7 +460,7 @@ public class NativeBridge {
 
     void onLocalModFileResult(int resultCode, Intent data) {
         if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) {
-            saveLocalModSelectionMessage("已取消本地 PCK 选择");
+            saveLocalModSelectionMessage("已取消本地 pmod 选择");
             return;
         }
         selectLocalModFile(data.getData(), data.getFlags());
@@ -754,15 +767,16 @@ public class NativeBridge {
             String savedName = storagePreferences().getString(PREF_LOCAL_MOD_DISPLAY_NAME, "");
             File cached = externalLocalModFile();
             try {
-                if (!cached.isFile() || !PckFileValidator.isGodotPack(cached)) {
+                if (!cached.isFile()) {
                     throw new IOException("缓存副本已失效");
                 }
+                PmodFileValidator.validate(cached, EXPECTED_MOD_ID);
                 String displayName = savedName == null || savedName.trim().isEmpty()
                         ? EXTERNAL_LOCAL_MOD_FILE
                         : savedName;
                 return LocalModSource.cached(cached, displayName);
             } catch (Exception error) {
-                clearLocalModSource("本地 PCK 缓存不可用，请重新选择: " + messageOf(error));
+                clearLocalModSource("本地 pmod 缓存不可用，请重新选择: " + messageOf(error));
                 return null;
             }
         }
@@ -770,14 +784,14 @@ public class NativeBridge {
         Uri uri = getLocalModUri();
         if (uri == null) return null;
         if (!hasPersistedReadPermission(uri)) {
-            clearLocalModSource("本地 PCK 读取权限已失效，请重新选择");
+            clearLocalModSource("本地 pmod 读取权限已失效，请重新选择");
             return null;
         }
         String savedName = storagePreferences().getString(PREF_LOCAL_MOD_DISPLAY_NAME, "");
         try {
             return inspectLocalModSource(uri, savedName);
         } catch (Exception error) {
-            clearLocalModSource("本地 PCK 不可用，请重新选择: " + messageOf(error));
+            clearLocalModSource("本地 pmod 不可用，请重新选择: " + messageOf(error));
             return null;
         }
     }
@@ -785,39 +799,22 @@ public class NativeBridge {
     private void selectLocalModFile(Uri uri, int intentFlags) {
         int permissionFlags = intentFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION;
         if ((permissionFlags & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) {
-            saveLocalModSelectionMessage("系统没有授予本地 PCK 的读取权限");
+            saveLocalModSelectionMessage("系统没有授予本地 pmod 的读取权限");
             return;
         }
 
         try {
             LocalModSource source = inspectLocalModSource(uri, "");
-            boolean persisted = false;
-            if ((intentFlags & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
+            clearLocalModSource("正在从系统文件管理器导入本地 pmod");
+            worker.execute(() -> {
                 try {
-                    activity.getContentResolver().takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    );
-                    persisted = true;
-                } catch (SecurityException ignored) {
-                    // Some file managers only provide a one-shot grant. Cache a validated copy instead.
+                    cacheExternalLocalModSource(source);
+                } catch (Exception error) {
+                    saveLocalModSelectionMessage("无法导入本地 pmod: " + messageOf(error));
+                } finally {
+                    responseSink.onNativeStateChanged();
                 }
-            }
-            if (persisted) {
-                savePersistedLocalModSource(source);
-                responseSink.onNativeStateChanged();
-            } else {
-                clearLocalModSource("正在从系统文件管理器导入本地 PCK");
-                worker.execute(() -> {
-                    try {
-                        cacheExternalLocalModSource(source);
-                    } catch (Exception error) {
-                        saveLocalModSelectionMessage("无法导入本地 PCK: " + messageOf(error));
-                    } finally {
-                        responseSink.onNativeStateChanged();
-                    }
-                });
-            }
+            });
         } catch (RejectedExecutionException error) {
             saveLocalModSelectionMessage("NativeBridge 执行队列不可用");
             responseSink.onNativeStateChanged();
@@ -841,23 +838,21 @@ public class NativeBridge {
         }
     }
 
-    private void cacheExternalLocalModSource(LocalModSource source) throws IOException {
+    private void cacheExternalLocalModSource(LocalModSource source) throws Exception {
         File destination = externalLocalModFile();
         File directory = destination.getParentFile();
         if (directory == null || (!directory.isDirectory() && !directory.mkdirs())) {
-            throw new IOException("无法创建本地 PCK 临时目录");
+            throw new IOException("无法创建本地 pmod 临时目录");
         }
         File pending = new File(directory, destination.getName() + ".tmp");
         try {
             copyUriToFile(source.uri, source.size, pending, null, source.displayName);
-            if (!PckFileValidator.isGodotPack(pending)) {
-                throw new IOException("缓存副本不是有效的 Godot PCK");
-            }
+            PmodFileValidator.validate(pending, EXPECTED_MOD_ID);
             if (destination.exists() && !destination.delete()) {
-                throw new IOException("无法替换旧本地 PCK 缓存");
+                throw new IOException("无法替换旧本地 pmod 缓存");
             }
             if (!pending.renameTo(destination)) {
-                throw new IOException("无法写入本地 PCK 缓存");
+                throw new IOException("无法写入本地 pmod 缓存");
             }
         } catch (Exception error) {
             //noinspection ResultOfMethodCallIgnored
@@ -904,15 +899,8 @@ public class NativeBridge {
         if ((displayName == null || displayName.trim().isEmpty()) && savedName != null) {
             displayName = savedName;
         }
-        if (!PckFileValidator.hasPckExtension(displayName)) {
-            throw new IOException("所选文件不是 .pck");
-        }
-        InputStream raw = activity.getContentResolver().openInputStream(uri);
-        if (raw == null) throw new IOException("无法读取本地 PCK");
-        try (InputStream input = new BufferedInputStream(raw)) {
-            if (!PckFileValidator.isGodotPack(input)) {
-                throw new IOException("所选文件不是有效的 Godot PCK");
-            }
+        if (displayName == null || !displayName.toLowerCase(Locale.ROOT).endsWith(".pmod")) {
+            throw new IOException("所选文件不是 .pmod");
         }
         return LocalModSource.uri(uri, displayName, file.length());
     }
@@ -1135,106 +1123,47 @@ public class NativeBridge {
     }
 
     private JSONObject getModStatus() throws Exception {
-        ModStorageTarget target = resolveModStorageTarget();
-        String recoveryMessage = recoverMissingModTarget(target);
-        boolean filePresent = isModInstalled(target);
-        boolean installed = false;
-        String integrity = filePresent ? "invalid" : "missing";
-        String integrityMessage = "";
-        if (filePresent) {
-            try {
-                installed = isGodotPack(target);
-                integrity = installed ? "valid" : "invalid";
-            } catch (Exception err) {
-                integrity = "unreadable";
-                integrityMessage = messageOf(err);
-            }
-        }
-        String localSha = installed && target != null ? sha256(target) : "";
         ModPackage latest = null;
         String updateError = "";
-
         try {
             latest = resolveLatestModPackage();
         } catch (Exception err) {
             updateError = messageOf(err);
         }
 
-        String message;
-        if (!filePresent) {
-            message = target == null
-                    ? lastSafSelectionMessage()
-                    : "尚未安装 " + target.displayPath();
-        } else if (!installed) {
-            message = "unreadable".equals(integrity)
-                    ? "无法读取现有 PCK: " + integrityMessage
-                    : "现有文件不是有效的 Godot PCK；请重新安装或恢复上一版";
-        } else if (latest != null && !latest.sha256.isEmpty() && !latest.sha256.equalsIgnoreCase(localSha)) {
-            message = "本地 Mod 与服务端版本不一致";
-        } else {
-            message = "Mod 文件已安装并通过 PCK 头部校验";
-        }
-        if (!updateError.isEmpty()) {
-            message += "；更新信息获取失败: " + updateError;
-        }
-        if (!recoveryMessage.isEmpty()) message = recoveryMessage + "；" + message;
+        SharedPreferences preferences = storagePreferences();
+        String handedOffSha = preferences.getString(PREF_LAST_HANDOFF_SHA256, "");
+        String handedOffVersion = preferences.getString(PREF_LAST_HANDOFF_VERSION, "");
+        boolean delivered = !handedOffSha.isEmpty();
+        boolean needsUpdate = latest != null
+                && !latest.sha256.isEmpty()
+                && !latest.sha256.equalsIgnoreCase(handedOffSha);
+        String message = delivered
+                ? "已发送 pmod 交付请求；尚未确认游戏是否完成安装"
+                : "尚未向游戏发送 WsCheat.pmod 交付请求";
+        if (needsUpdate) message = "有新版 pmod 可以交付";
+        if (!updateError.isEmpty()) message += "；更新信息获取失败: " + updateError;
 
         JSONObject data = new JSONObject();
-        data.put("installed", installed);
-        data.put("filePresent", filePresent);
-        data.put("integrity", integrity);
+        data.put("installed", delivered);
+        data.put("filePresent", pmodHandoffFile().isFile());
+        data.put("integrity", delivered ? "unconfirmed" : "missing");
         data.put("active", false);
-        data.put("path", target == null ? SafModDirectory.DISPLAY_PATH : target.displayPath());
-        data.put("storageMode", target == null ? "none" : target.mode());
+        data.put("path", "游戏 user://Mods（由游戏导入）");
+        data.put("storageMode", "none");
         data.put("version", latest == null ? "" : latest.version);
-        data.put("activeVersion", "");
-        data.put("sha256", localSha);
-        data.put("needsUpdate", latest != null && installed && !latest.sha256.isEmpty() && !latest.sha256.equalsIgnoreCase(localSha));
+        data.put("activeVersion", handedOffVersion);
+        data.put("sha256", handedOffSha);
+        data.put("needsUpdate", needsUpdate);
+        data.put("handoffState", delivered ? "attempted" : "idle");
         data.put("message", message);
         return data;
     }
 
     private JSONObject getModBackupStatus() throws Exception {
-        ModStorageTarget target = resolveModStorageTarget();
         JSONObject data = new JSONObject();
         data.put("available", false);
-        if (target == null) {
-            data.put("message", lastSafSelectionMessage());
-            return data;
-        }
-        if (!isModInstalled(target)) {
-            data.put("message", "当前 Mod 文件不存在，无法回退");
-            return data;
-        }
-
-        try {
-            if (target.directFile != null) {
-                File backup = ModFileSwap.backupFile(target.directFile);
-                if (backup == null || !backup.isFile()) {
-                    data.put("message", "没有可恢复的上一版本 PCK");
-                    return data;
-                }
-                if (!PckFileValidator.isGodotPack(backup)) {
-                    data.put("message", "上一版本 PCK 校验失败，无法回退");
-                    return data;
-                }
-            } else {
-                DocumentFile backup = SafModFileSwap.findBackup(target.safDirectory);
-                if (backup == null) {
-                    data.put("message", "没有可恢复的上一版本 PCK");
-                    return data;
-                }
-                if (!isGodotPack(backup)) {
-                    data.put("message", "上一版本 PCK 校验失败，无法回退");
-                    return data;
-                }
-            }
-        } catch (Exception err) {
-            data.put("message", "无法读取上一版本 PCK: " + messageOf(err));
-            return data;
-        }
-        data.put("available", true);
-        data.put("message", "已保留上一版本 PCK，可按住恢复");
+        data.put("message", "pmod 回退由游戏内 Mod 管理器处理");
         return data;
     }
 
@@ -1243,12 +1172,6 @@ public class NativeBridge {
         data.put("available", false);
         data.put("downloadedBytes", 0);
         data.put("version", "");
-
-        ModStorageTarget target = resolveModStorageTarget();
-        if (target == null) {
-            data.put("message", lastSafSelectionMessage());
-            return data;
-        }
 
         ModPackage latest;
         try {
@@ -1259,26 +1182,120 @@ public class NativeBridge {
         }
         data.put("version", latest.version);
         if (latest.url.isEmpty() || latest.sha256.isEmpty()) {
-            data.put("message", "服务端未提供可验证的 PCK 下载信息");
+            data.put("message", "服务端未提供可验证的 pmod 下载信息");
             return data;
         }
 
-        File staging = modStagingFile(target);
+        File staging = pmodStagingFile();
         if (staging != null && ModDownloadResume.canResume(staging, latest.url, latest.sha256)) {
             data.put("available", true);
             data.put("downloadedBytes", staging.length());
-            data.put("message", "已保留同版本 PCK 暂存，可继续下载");
+            data.put("message", "已保留同版本 pmod 暂存，可继续下载");
             return data;
         }
-        data.put("message", "没有可继续的 PCK 下载");
+        data.put("message", "没有可继续的 pmod 下载");
         return data;
     }
 
-    private JSONObject installOrUpdateMod(ProgressReporter progress) throws Exception {
+    private JSONObject checkModCompatibility(JSONObject params) throws Exception {
+        String requestedSource = params == null ? "mod" : params.optString("source", "mod");
+        if ("local_mod".equals(requestedSource)) {
+            LocalModSource source = getSelectedLocalModSource();
+            if (source == null) throw new IOException(lastLocalModSelectionMessage());
+            if (source.cached) {
+                PmodFileValidator.Metadata metadata =
+                        PmodFileValidator.validate(source.cachedFile, EXPECTED_MOD_ID);
+                return compatibilityResult(
+                        "local",
+                        metadata.supportedGameVersions,
+                        sha256(source.cachedFile)
+                );
+            }
+
+            File temporary = File.createTempFile("WsCheat-compat-", ".pmod", activity.getCacheDir());
+            try {
+                copyUriToFile(source.uri, source.size, temporary, null, source.displayName);
+                PmodFileValidator.Metadata metadata =
+                        PmodFileValidator.validate(temporary, EXPECTED_MOD_ID);
+                return compatibilityResult(
+                        "local",
+                        metadata.supportedGameVersions,
+                        sha256(temporary)
+                );
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                temporary.delete();
+            }
+        }
+
+        if (hasBundledPmod()) {
+            File temporary = File.createTempFile("WsCheat-bundled-compat-", ".pmod", activity.getCacheDir());
+            try {
+                copyInputStreamToFile(
+                        activity.getAssets().open(BUNDLED_PMOD_ASSET),
+                        -1,
+                        temporary,
+                        null,
+                        "内置 WsCheat.pmod"
+                );
+                PmodFileValidator.Metadata metadata =
+                        PmodFileValidator.validate(temporary, EXPECTED_MOD_ID);
+                return compatibilityResult(
+                        "bundled",
+                        metadata.supportedGameVersions,
+                        sha256(temporary)
+                );
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                temporary.delete();
+            }
+        }
+
+        ModPackage latest = resolveLatestModPackage();
+        if (latest.sha256.isEmpty()) {
+            throw new IOException("服务端未提供 WsCheat.pmod SHA256，无法确认兼容性");
+        }
+        return compatibilityResult("remote", latest.supportedGameVersions, latest.sha256);
+    }
+
+    private JSONObject compatibilityResult(
+            String source,
+            List<String> supportedVersions,
+            String packageSha256
+    ) throws Exception {
+        PackageInfo installed = getInstalledGamePackageInfo();
+        boolean compatible = isGameVersionSupported(installed.versionName, supportedVersions);
+        JSONObject data = new JSONObject();
+        data.put("compatible", compatible);
+        data.put("gameVersion", installed.versionName == null ? "" : installed.versionName);
+        data.put("supportedGameVersions", new JSONArray(supportedVersions));
+        data.put("source", source);
+        data.put("packageSha256", packageSha256);
+        data.put(
+                "warning",
+                compatible
+                        ? ""
+                        : "当前 pmod 未声明支持已安装游戏 " + installed.versionName
+                                + "，继续可能导致功能异常或游戏崩溃。"
+        );
+        return data;
+    }
+
+    private JSONObject installOrUpdateMod(
+            ProgressReporter progress,
+            boolean allowUnsupportedGameVersion,
+            String confirmedGameVersion,
+            String confirmedPackageSha256
+    ) throws Exception {
         modInstallActive = true;
         modDownloadCancelRequested = false;
         try {
-            return installOrUpdateModInternal(progress);
+            return installOrUpdateModInternal(
+                    progress,
+                    allowUnsupportedGameVersion,
+                    confirmedGameVersion,
+                    confirmedPackageSha256
+            );
         } catch (DownloadCancelledException error) {
             return result(false, error.getMessage(), "");
         } finally {
@@ -1288,22 +1305,39 @@ public class NativeBridge {
         }
     }
 
-    private JSONObject installOrUpdateModInternal(ProgressReporter progress) throws Exception {
-        ModStorageTarget target = resolveModStorageTarget();
-        if (target == null) {
-            return result(false, lastSafSelectionMessage(), "");
+    private JSONObject installOrUpdateModInternal(
+            ProgressReporter progress,
+            boolean allowUnsupportedGameVersion,
+            String confirmedGameVersion,
+            String confirmedPackageSha256
+    ) throws Exception {
+        if (hasBundledPmod()) {
+            return installBundledPmod(
+                    progress,
+                    allowUnsupportedGameVersion,
+                    confirmedGameVersion,
+                    confirmedPackageSha256
+            );
         }
-
         reportProgress(progress, "preparing", 0, -1, "正在获取 Mod 更新信息");
         ModPackage mod = resolveLatestModPackage();
         if (mod.url.isEmpty()) {
-            return result(false, "服务端未提供 WsCheat.pck 下载地址", "");
+            return result(false, "服务端未提供 WsCheat.pmod 下载地址", "");
         }
         if (mod.sha256.isEmpty()) {
-            return result(false, "服务端未提供 WsCheat.pck SHA256，拒绝安装", "");
+            return result(false, "服务端未提供 WsCheat.pmod SHA256，拒绝安装", "");
         }
+        assertConfirmedPackageUnchanged(
+                mod.sha256,
+                confirmedPackageSha256
+        );
+        assertInstalledGameVersionSupported(
+                mod.supportedGameVersions,
+                allowUnsupportedGameVersion,
+                confirmedGameVersion
+        );
 
-        File temp = prepareModStagingFile(target, true);
+        File temp = preparePmodStagingFile(true);
         if (temp == null) {
             return result(false, "无法创建 Mod 暂存文件", "");
         }
@@ -1312,36 +1346,93 @@ public class NativeBridge {
         }
         ModDownloadResume.begin(temp, mod.url, mod.sha256);
         try {
-            downloadToFile(mod.url, temp, progress, "WsCheat.pck", true);
+            downloadToFile(mod.url, temp, progress, "WsCheat.pmod", true, MAX_PMOD_BYTES);
         } catch (IOException error) {
             // Keep only a package-identified partial download so the next update can resume it.
             throw error;
         }
         try {
-            if (!PckFileValidator.isGodotPack(temp)) {
-                ModDownloadResume.discard(temp);
-                return result(false, "下载文件不是有效的 Godot PCK，已保留旧文件", "");
-            }
-            String tempSha = sha256(temp, progress, "WsCheat.pck");
+            PmodFileValidator.Metadata metadata = PmodFileValidator.validate(temp, mod.modId);
+            validatePmodMetadata(metadata, mod);
+            String tempSha = sha256(temp, progress, "WsCheat.pmod");
             if (!mod.sha256.equalsIgnoreCase(tempSha)) {
                 ModDownloadResume.discard(temp);
                 return result(false, "校验失败，已保留旧文件。期望 " + mod.sha256 + "，实际 " + tempSha, tempSha);
             }
             ModDownloadResume.clearMetadata(temp);
-            return replaceVerifiedMod(target, temp, tempSha, progress);
+            File handoff = commitPmodHandoff(temp);
+            return handoffPmodToGame(
+                    handoff,
+                    tempSha,
+                    metadata,
+                    progress,
+                    allowUnsupportedGameVersion,
+                    confirmedGameVersion,
+                    confirmedPackageSha256
+            );
         } catch (Exception err) {
             ModDownloadResume.discard(temp);
             throw err;
         }
     }
 
-    private JSONObject installLocalMod(ProgressReporter progress) throws Exception {
-        ModStorageTarget target = resolveModStorageTarget();
-        if (target == null) return result(false, lastSafSelectionMessage(), "");
+    private boolean hasBundledPmod() {
+        try (InputStream ignored = activity.getAssets().open(BUNDLED_PMOD_ASSET)) {
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private JSONObject installBundledPmod(
+            ProgressReporter progress,
+            boolean allowUnsupportedGameVersion,
+            String confirmedGameVersion,
+            String confirmedPackageSha256
+    ) throws Exception {
+        reportProgress(progress, "preparing", 0, -1, "正在读取内置 WsCheat.pmod");
+        File temp = preparePmodStagingFile(false);
+        try {
+            InputStream asset = activity.getAssets().open(BUNDLED_PMOD_ASSET);
+            copyInputStreamToFile(asset, -1, temp, progress, "内置 WsCheat.pmod");
+            PmodFileValidator.Metadata metadata = PmodFileValidator.validate(temp, EXPECTED_MOD_ID);
+            String tempSha = sha256(temp, progress, "内置 WsCheat.pmod");
+            assertConfirmedPackageUnchanged(
+                    tempSha,
+                    confirmedPackageSha256
+            );
+            assertInstalledGameVersionSupported(
+                    metadata.supportedGameVersions,
+                    allowUnsupportedGameVersion,
+                    confirmedGameVersion
+            );
+            File handoff = commitPmodHandoff(temp);
+            return handoffPmodToGame(
+                    handoff,
+                    tempSha,
+                    metadata,
+                    progress,
+                    allowUnsupportedGameVersion,
+                    confirmedGameVersion,
+                    confirmedPackageSha256
+            );
+        } catch (Exception error) {
+            //noinspection ResultOfMethodCallIgnored
+            temp.delete();
+            throw error;
+        }
+    }
+
+    private JSONObject installLocalMod(
+            ProgressReporter progress,
+            boolean allowUnsupportedGameVersion,
+            String confirmedGameVersion,
+            String confirmedPackageSha256
+    ) throws Exception {
         LocalModSource source = getSelectedLocalModSource();
         if (source == null) return result(false, lastLocalModSelectionMessage(), "");
 
-        File temp = prepareModStagingFile(target);
+        File temp = preparePmodStagingFile(false);
         if (temp == null) return result(false, "无法创建 Mod 暂存文件", "");
         try {
             if (source.cached) {
@@ -1349,15 +1440,29 @@ public class NativeBridge {
             } else {
                 copyUriToFile(source.uri, source.size, temp, progress, source.displayName);
             }
-            if (!PckFileValidator.isGodotPack(temp)) {
-                //noinspection ResultOfMethodCallIgnored
-                temp.delete();
-                return result(false, "本地文件不是有效的 Godot PCK，已保留旧文件", "");
-            }
+            PmodFileValidator.Metadata metadata = PmodFileValidator.validate(temp, EXPECTED_MOD_ID);
             String tempSha = sha256(temp, progress, source.displayName);
-            JSONObject result = replaceVerifiedMod(target, temp, tempSha, progress);
+            assertConfirmedPackageUnchanged(
+                    tempSha,
+                    confirmedPackageSha256
+            );
+            assertInstalledGameVersionSupported(
+                    metadata.supportedGameVersions,
+                    allowUnsupportedGameVersion,
+                    confirmedGameVersion
+            );
+            File handoff = commitPmodHandoff(temp);
+            JSONObject result = handoffPmodToGame(
+                    handoff,
+                    tempSha,
+                    metadata,
+                    progress,
+                    allowUnsupportedGameVersion,
+                    confirmedGameVersion,
+                    confirmedPackageSha256
+            );
             if (result.optBoolean("success", false)) {
-                clearLocalModSource("本地 PCK 已安装");
+                clearLocalModSource("本地 pmod 已交付给游戏");
             }
             return result;
         } catch (Exception err) {
@@ -1365,6 +1470,109 @@ public class NativeBridge {
             temp.delete();
             throw err;
         }
+    }
+
+    private File preparePmodStagingFile(boolean keepExisting) throws IOException {
+        File directory = pmodHandoffDirectory();
+        if (!directory.isDirectory() && !directory.mkdirs()) {
+            throw new IOException("无法创建 pmod 交付目录");
+        }
+        File staged = pmodStagingFile();
+        if (!keepExisting) {
+            if (staged.exists() && !staged.delete()) throw new IOException("无法清理旧 pmod 暂存文件");
+            ModDownloadResume.clearMetadata(staged);
+        }
+        return staged;
+    }
+
+    private File pmodHandoffDirectory() {
+        File root = activity.getExternalFilesDir(null);
+        if (root == null) root = activity.getFilesDir();
+        return new File(root, PMOD_HANDOFF_DIRECTORY);
+    }
+
+    private File pmodHandoffFile() {
+        return new File(pmodHandoffDirectory(), PMOD_HANDOFF_FILE);
+    }
+
+    private File pmodStagingFile() {
+        return new File(pmodHandoffDirectory(), PMOD_HANDOFF_FILE + ".part");
+    }
+
+    private File commitPmodHandoff(File staged) throws IOException {
+        File target = pmodHandoffFile();
+        if (target.exists() && !target.delete()) throw new IOException("无法替换旧 pmod 交付文件");
+        if (!staged.renameTo(target)) throw new IOException("无法提交 pmod 交付文件");
+        return target;
+    }
+
+    private JSONObject handoffPmodToGame(
+            File pmod,
+            String sha256,
+            PmodFileValidator.Metadata metadata,
+            ProgressReporter progress,
+            boolean allowUnsupportedGameVersion,
+            String confirmedGameVersion,
+            String confirmedPackageSha256
+    ) throws Exception {
+        PackageManager packageManager = activity.getPackageManager();
+        Intent launch = packageManager.getLaunchIntentForPackage(MOD_GAME_PACKAGE);
+        if (launch == null) {
+            return result(false, "未找到正式版游戏: " + MOD_GAME_PACKAGE, sha256);
+        }
+        assertConfirmedPackageUnchanged(
+                sha256,
+                confirmedPackageSha256
+        );
+        assertInstalledGameVersionSupported(
+                metadata.supportedGameVersions,
+                allowUnsupportedGameVersion,
+                confirmedGameVersion
+        );
+
+        Uri uri = FileProvider.getUriForFile(
+                activity,
+                activity.getPackageName() + ".fileprovider",
+                pmod
+        );
+        String requestId = UUID.randomUUID().toString();
+        launch.setAction(PMOD_INSTALL_ACTION);
+        launch.setDataAndType(uri, PMOD_MIME_TYPE);
+        launch.setClipData(ClipData.newRawUri(PMOD_HANDOFF_FILE, uri));
+        launch.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        launch.putExtra("protocol_version", 1);
+        launch.putExtra("request_id", requestId);
+        launch.putExtra("mod_id", metadata.id);
+        launch.putExtra("mod_version", metadata.version);
+        launch.putExtra("sha256", sha256);
+        launch.putExtra("auto_enable", true);
+        activity.grantUriPermission(MOD_GAME_PACKAGE, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        reportProgress(progress, "installing", pmod.length(), pmod.length(), "正在将 pmod 交付给游戏");
+        startActivityOnUiThread(launch);
+        storagePreferences().edit()
+                .putString(PREF_LAST_HANDOFF_SHA256, sha256)
+                .putString(PREF_LAST_HANDOFF_VERSION, metadata.version)
+                .putLong(PREF_LAST_HANDOFF_AT, System.currentTimeMillis())
+                .apply();
+        reportProgress(progress, "complete", pmod.length(), pmod.length(), "已启动游戏导入 pmod");
+        return result(true, "WsCheat.pmod 交付请求已发送并启动游戏；请在游戏内确认加载状态", sha256);
+    }
+
+    private void startActivityOnUiThread(Intent intent) throws Exception {
+        CountDownLatch completed = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        activity.runOnUiThread(() -> {
+            try {
+                activity.startActivity(intent);
+            } catch (Throwable error) {
+                failure.set(error);
+            } finally {
+                completed.countDown();
+            }
+        });
+        if (!completed.await(10, TimeUnit.SECONDS)) throw new IOException("启动游戏交付 pmod 超时");
+        if (failure.get() != null) throw new IOException("无法启动游戏交付 pmod", failure.get());
     }
 
     private JSONObject restoreModBackup() throws Exception {
@@ -1504,7 +1712,7 @@ public class NativeBridge {
                 EDITOR_UPDATE_STAGE_SUFFIX,
                 staged
         );
-        downloadToFile(latest.url, staged, progress, "Android 修改器 APK", false);
+        downloadToFile(latest.url, staged, progress, "Android 修改器 APK", false, MAX_PMOD_BYTES);
 
         String actualSha = sha256(staged, progress, "Android 修改器 APK");
         if (!latest.sha256.equalsIgnoreCase(actualSha)) {
@@ -1639,10 +1847,6 @@ public class NativeBridge {
         return array;
     }
 
-    private JSONObject getLanScanTargets() throws JSONException {
-        return LanScanJson.serialize(LanScanDiscovery.collect());
-    }
-
     private void copyText(String text) {
         activity.runOnUiThread(() -> {
             ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1661,13 +1865,130 @@ public class NativeBridge {
 
     private ModPackage resolveLatestModPackage() throws Exception {
         JSONObject update = fetchUpdateInfo();
-        JSONObject mod = update.optJSONObject("mod");
-        if (mod == null) throw new JSONException("响应缺少 mod 字段");
-        return new ModPackage(
+        JSONObject mod = update.optJSONObject("pmod");
+        if (mod == null) throw new JSONException("响应缺少 pmod 字段，请升级服务端配置");
+        JSONArray rawSupportedVersions = mod.optJSONArray("supported_game_versions");
+        if (rawSupportedVersions == null || rawSupportedVersions.length() == 0) {
+            throw new JSONException("pmod.supported_game_versions 缺失");
+        }
+        List<String> supportedGameVersions = new ArrayList<>();
+        for (int index = 0; index < rawSupportedVersions.length(); index++) {
+            String version = rawSupportedVersions.optString(index, "").trim();
+            if (version.isEmpty()) throw new JSONException("pmod.supported_game_versions 包含空值");
+            supportedGameVersions.add(version);
+        }
+        ModPackage result = new ModPackage(
                 mod.optString("download_url", ""),
                 mod.optString("sha256", ""),
-                mod.optString("version", "")
+                mod.optString("version", ""),
+                mod.optString("mod_id", ""),
+                mod.optString("file_name", ""),
+                mod.optInt("runtime_api_version", -1),
+                supportedGameVersions
         );
+        if (!EXPECTED_MOD_ID.equalsIgnoreCase(result.modId)) {
+            throw new JSONException("pmod.mod_id 不是受支持的 WsCheat ID");
+        }
+        if (!PMOD_HANDOFF_FILE.equals(result.fileName)) {
+            throw new JSONException("pmod.file_name 必须是 " + PMOD_HANDOFF_FILE);
+        }
+        if (mod.optInt("runtime_api_version", -1) != 1 || mod.optInt("bridge_protocol", -1) != 2) {
+            throw new JSONException("pmod 运行时 API 或桥接协议不兼容");
+        }
+        return result;
+    }
+
+    private void validatePmodMetadata(PmodFileValidator.Metadata metadata, ModPackage expected) throws Exception {
+        if (!expected.version.equals(metadata.version)
+                || expected.runtimeApiVersion != metadata.runtimeApiVersion) {
+            throw new IOException("pmod 包内版本或运行时 API 与更新元数据不一致");
+        }
+        List<String> packageVersions = new ArrayList<>(metadata.supportedGameVersions);
+        List<String> remoteVersions = new ArrayList<>(expected.supportedGameVersions);
+        Collections.sort(packageVersions);
+        Collections.sort(remoteVersions);
+        if (!packageVersions.equals(remoteVersions)) {
+            throw new IOException("pmod 包内兼容版本与更新元数据不一致");
+        }
+    }
+
+    private static String normalizeGameVersion(String version) {
+        String normalized = version == null ? "" : version.trim();
+        while (normalized.endsWith(".0") && countCharacter(normalized, '.') >= 2) {
+            normalized = normalized.substring(0, normalized.length() - 2);
+        }
+        return normalized;
+    }
+
+    private static int countCharacter(String value, char expected) {
+        int count = 0;
+        for (int index = 0; index < value.length(); index++) {
+            if (value.charAt(index) == expected) count++;
+        }
+        return count;
+    }
+
+    private PackageInfo getInstalledGamePackageInfo() throws IOException {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                return activity.getPackageManager().getPackageInfo(
+                        MOD_GAME_PACKAGE,
+                        PackageManager.PackageInfoFlags.of(0)
+                );
+            }
+            //noinspection deprecation
+            return activity.getPackageManager().getPackageInfo(MOD_GAME_PACKAGE, 0);
+        } catch (PackageManager.NameNotFoundException error) {
+            throw new IOException("未找到正式版游戏: " + MOD_GAME_PACKAGE, error);
+        }
+    }
+
+    private static boolean isGameVersionSupported(
+            String installedVersion,
+            List<String> supportedVersions
+    ) {
+        String installed = normalizeGameVersion(installedVersion);
+        for (String supported : supportedVersions) {
+            if (installed.equals(normalizeGameVersion(supported))) return true;
+        }
+        return false;
+    }
+
+    private void assertInstalledGameVersionSupported(
+            List<String> supportedVersions,
+            boolean allowUnsupportedGameVersion,
+            String confirmedGameVersion
+    ) throws Exception {
+        PackageInfo info = getInstalledGamePackageInfo();
+        assertConfirmedGameVersionUnchanged(info.versionName, confirmedGameVersion);
+        if (isGameVersionSupported(info.versionName, supportedVersions)) return;
+        if (!allowUnsupportedGameVersion) {
+            throw new IOException("pmod 不支持已安装游戏 " + info.versionName + "，支持版本: " + supportedVersions);
+        }
+    }
+
+    static void assertConfirmedGameVersionUnchanged(
+            String actualGameVersion,
+            String confirmedGameVersion
+    ) throws IOException {
+        if (confirmedGameVersion == null
+                || confirmedGameVersion.trim().isEmpty()
+                || !normalizeGameVersion(actualGameVersion)
+                        .equals(normalizeGameVersion(confirmedGameVersion))) {
+            throw new IOException("已安装游戏版本在确认后发生变化，请重新确认兼容性");
+        }
+    }
+
+    static void assertConfirmedPackageUnchanged(
+            String actualSha256,
+            String confirmedPackageSha256
+    ) throws IOException {
+        if (actualSha256 == null
+                || confirmedPackageSha256 == null
+                || confirmedPackageSha256.trim().isEmpty()
+                || !actualSha256.equalsIgnoreCase(confirmedPackageSha256.trim())) {
+            throw new IOException("pmod 在确认后发生变化，请重新确认兼容性");
+        }
     }
 
     private AndroidEditorPackage resolveLatestAndroidEditorPackage() throws Exception {
@@ -1689,22 +2010,26 @@ public class NativeBridge {
         }
         URL url = new URL(BuildConfig.UPDATE_SERVER + "/api/check-update");
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(15000);
-        conn.setRequestMethod("GET");
-        conn.setInstanceFollowRedirects(true);
-        conn.setRequestProperty("Accept", "application/json");
+        try {
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(15000);
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("Accept", "application/json");
 
-        int code = conn.getResponseCode();
-        InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
-        String body = readUtf8(stream);
-        conn.disconnect();
-        if (code < 200 || code >= 300) {
-            throw new IOException("更新服务返回 HTTP " + code + ": " + body);
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+            long responseLimit = code >= 200 && code < 300 ? MAX_UPDATE_METADATA_BYTES : MAX_ERROR_BODY_BYTES;
+            String body = readUtf8(stream, responseLimit);
+            if (code < 200 || code >= 300) {
+                throw new IOException("更新服务返回 HTTP " + code + ": " + body);
+            }
+            cachedUpdateInfo = new JSONObject(body);
+            cachedUpdateAt = now;
+            return cachedUpdateInfo;
+        } finally {
+            conn.disconnect();
         }
-        cachedUpdateInfo = new JSONObject(body);
-        cachedUpdateAt = now;
-        return cachedUpdateInfo;
     }
 
     private void downloadToFile(
@@ -1712,7 +2037,8 @@ public class NativeBridge {
             File output,
             ProgressReporter progress,
             String label,
-            boolean cancellableModDownload
+            boolean cancellableModDownload,
+            long maxBytes
     ) throws IOException {
         URL url = new URL(urlText);
         if (cancellableModDownload && modDownloadCancelRequested) {
@@ -1720,6 +2046,10 @@ public class NativeBridge {
         }
         for (int attempt = 0; attempt < 2; attempt++) {
             long existingBytes = output.isFile() ? output.length() : 0;
+            if (existingBytes > maxBytes) {
+                truncateDownload(output);
+                existingBytes = 0;
+            }
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(60000);
@@ -1740,7 +2070,7 @@ public class NativeBridge {
                     continue;
                 }
                 if (code < 200 || code >= 300) {
-                    String body = readUtf8(conn.getErrorStream());
+                    String body = readUtf8(conn.getErrorStream(), MAX_ERROR_BODY_BYTES);
                     throw new IOException("下载失败 HTTP " + code + ": " + body);
                 }
 
@@ -1762,6 +2092,9 @@ public class NativeBridge {
                 );
                 long totalBytes = plan.totalBytes;
                 long completedBytes = plan.completedBefore;
+                if (completedBytes > maxBytes || (totalBytes >= 0 && totalBytes > maxBytes)) {
+                    throw new IOException(label + " 下载大小超过 512 MiB 限制");
+                }
                 long lastProgressAt = 0;
                 String progressPrefix = plan.append ? "正在续传 " : "正在下载 ";
                 reportProgress(progress, "downloading", completedBytes, totalBytes, progressPrefix + label);
@@ -1772,6 +2105,9 @@ public class NativeBridge {
                     while ((read = in.read(buffer)) != -1) {
                         if (cancellableModDownload && modDownloadCancelRequested) {
                             throw new DownloadCancelledException();
+                        }
+                        if (completedBytes + read > maxBytes) {
+                            throw new IOException(label + " 下载数据超过 512 MiB 限制");
                         }
                         out.write(buffer, 0, read);
                         completedBytes += read;
@@ -1840,6 +2176,9 @@ public class NativeBridge {
             ProgressReporter progress,
             String label
     ) throws IOException {
+        if (totalBytes > MAX_PMOD_BYTES) {
+            throw new IOException("pmod 文件超过 512 MiB 限制");
+        }
         long completedBytes = 0;
         long lastProgressAt = 0;
         reportProgress(progress, "copying", 0, totalBytes, "正在读取 " + label);
@@ -1848,8 +2187,11 @@ public class NativeBridge {
             byte[] buffer = new byte[64 * 1024];
             int read;
             while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
                 completedBytes += read;
+                if (completedBytes > MAX_PMOD_BYTES) {
+                    throw new IOException("pmod 数据流超过 512 MiB 限制");
+                }
+                out.write(buffer, 0, read);
                 long now = System.nanoTime();
                 if (now - lastProgressAt >= 200_000_000L
                         || (totalBytes >= 0 && completedBytes >= totalBytes)) {
@@ -1966,12 +2308,17 @@ public class NativeBridge {
         if (progress != null) progress.report(stage, completedBytes, totalBytes, message);
     }
 
-    private String readUtf8(InputStream stream) throws IOException {
+    private String readUtf8(InputStream stream, long maxBytes) throws IOException {
         if (stream == null) return "";
         try (InputStream in = stream; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
             int read;
+            long total = 0;
             while ((read = in.read(buffer)) >= 0) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new IOException("HTTP 响应超过 " + maxBytes + " 字节限制");
+                }
                 out.write(buffer, 0, read);
             }
             return out.toString("UTF-8");
@@ -2008,11 +2355,27 @@ public class NativeBridge {
         final String url;
         final String sha256;
         final String version;
+        final String modId;
+        final String fileName;
+        final int runtimeApiVersion;
+        final List<String> supportedGameVersions;
 
-        ModPackage(String url, String sha256, String version) {
+        ModPackage(
+                String url,
+                String sha256,
+                String version,
+                String modId,
+                String fileName,
+                int runtimeApiVersion,
+                List<String> supportedGameVersions
+        ) {
             this.url = url;
             this.sha256 = sha256;
             this.version = version;
+            this.modId = modId;
+            this.fileName = fileName;
+            this.runtimeApiVersion = runtimeApiVersion;
+            this.supportedGameVersions = Collections.unmodifiableList(new ArrayList<>(supportedGameVersions));
         }
     }
 

@@ -3,7 +3,7 @@
  * WebSocket 中控台组件
  * 功能：连接/断开游戏、查看日志、发送 JSON 指令与自定义指令
  */
-import { computed, ref, nextTick, watch } from 'vue'
+import { ref, nextTick, watch } from 'vue'
 import { useWebSocket } from '../composables/useWebSocket'
 import { useGameState } from '../composables/useGameState'
 
@@ -15,9 +15,6 @@ const {
   canSend,
   logs,
   targetUrl,
-  defaultTargetUrl,
-  setTargetUrl,
-  resetTargetUrl,
   connect,
   disconnect,
   sendMessage,
@@ -30,13 +27,6 @@ const { getStatus } = useGameState()
 const customCmd = ref('')
 /** 日志滚动容器引用 */
 const logContainer = ref<HTMLElement | null>(null)
-const wsUrlInput = ref(targetUrl.value)
-const wsUrlError = ref('')
-const isWsUrlDirty = computed(() => wsUrlInput.value.trim() !== targetUrl.value)
-const isScanningLan = ref(false)
-const scanMessage = ref('')
-const scannedCount = ref(0)
-const scanTotal = ref(0)
 
 // ─── 快捷指令定义（使用 JSON 命令格式） ───────────────────────────────────────
 const quickCommands = [
@@ -60,150 +50,14 @@ watch(
   }
 )
 
-watch(targetUrl, value => {
-  wsUrlInput.value = value
-})
-
 // ─── 发送快捷指令 ─────────────────────────────────────────────────────────────
 function sendQuick(obj: Record<string, unknown>) {
   if (!canSend.value) return
   sendJSON(obj)
 }
 
-function applyWsUrl(): boolean {
-  const ok = setTargetUrl(wsUrlInput.value)
-  if (!ok) {
-    wsUrlError.value = '地址格式无效'
-    return false
-  }
-  wsUrlInput.value = targetUrl.value
-  wsUrlError.value = ''
-  return true
-}
-
-function resetWsUrl() {
-  resetTargetUrl()
-  wsUrlInput.value = defaultTargetUrl
-  wsUrlError.value = ''
-}
-
-function connectWithTarget() {
-  if (!applyWsUrl()) return
+function connectLocal() {
   connect()
-}
-
-async function scanLanAndConnect() {
-  if (isScanningLan.value || isConnected.value || status.value === 'connecting') return
-
-  isScanningLan.value = true
-  scanMessage.value = '正在获取本机局域网网段…'
-  scannedCount.value = 0
-  scanTotal.value = 0
-
-  try {
-    const targets = await window.api.getLanScanTargets()
-    const hosts = targets.hosts
-    scanTotal.value = hosts.length
-
-    if (hosts.length === 0) {
-      scanMessage.value = '未发现可扫描的局域网 IPv4 网段'
-      return
-    }
-
-    const networkText = targets.networks
-      .map(network => `${network.address}/${network.scanPrefix}`)
-      .join(', ')
-    scanMessage.value = `正在扫描 ${networkText} 的 19826 端口…`
-
-    const found = await scanHosts(hosts)
-    if (!found) {
-      scanMessage.value = `扫描完成，未发现 WsCheat 服务（${scannedCount.value}/${scanTotal.value}）`
-      return
-    }
-
-    const url = `ws://${found}:19826/`
-    wsUrlInput.value = url
-    if (applyWsUrl()) {
-      scanMessage.value = `已发现 WsCheat: ${url}，正在连接…`
-      connect()
-    }
-  } catch (err) {
-    scanMessage.value = `扫描失败: ${err instanceof Error ? err.message : String(err)}`
-  } finally {
-    isScanningLan.value = false
-  }
-}
-
-async function scanHosts(hosts: string[]): Promise<string | null> {
-  let nextIndex = 0
-  let found: string | null = null
-  const concurrency = Math.min(32, hosts.length)
-
-  async function worker() {
-    while (!found && nextIndex < hosts.length) {
-      const host = hosts[nextIndex++]
-      const ok = await probeWsHost(host)
-      scannedCount.value++
-      if (ok && !found) {
-        found = host
-        break
-      }
-    }
-  }
-
-  await Promise.all(Array.from({ length: concurrency }, () => worker()))
-  return found
-}
-
-function probeWsHost(host: string): Promise<boolean> {
-  return new Promise(resolve => {
-    let settled = false
-    let socket: WebSocket | null = null
-    const finish = (ok: boolean) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      try { socket?.close() } catch { /* ignore close failures */ }
-      resolve(ok)
-    }
-    const timer = setTimeout(() => finish(false), 900)
-
-    try {
-      socket = new WebSocket(`ws://${host}:19826/`)
-    } catch {
-      finish(false)
-      return
-    }
-
-    socket.onopen = () => {
-      try {
-        socket?.send(JSON.stringify({ cmd: 'compat_probe' }))
-      } catch {
-        finish(false)
-      }
-    }
-    socket.onmessage = async event => {
-      const raw = await normalizeProbeMessage(event.data)
-      try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>
-        if (parsed.event === 'connected' || parsed.cmd === 'compat_probe' || parsed.status === 'ok') {
-          finish(true)
-        }
-      } catch {
-        // Ignore non-JSON services that happen to be on the same port.
-      }
-    }
-    socket.onerror = () => finish(false)
-    socket.onclose = () => finish(false)
-  })
-}
-
-async function normalizeProbeMessage(data: unknown): Promise<string> {
-  if (typeof data === 'string') return data
-  if (data instanceof Blob) return await data.text()
-  if (data instanceof ArrayBuffer) return new TextDecoder().decode(data)
-  if (ArrayBuffer.isView(data)) return new TextDecoder().decode(data as ArrayBufferView)
-  return String(data)
 }
 
 // ─── 发送自定义指令（支持原始 JSON 或纯文本） ─────────────────────────────────
@@ -261,51 +115,16 @@ async function copyLogs() {
     </div>
 
     <!-- ── 连接目标 ────────────────────────────────────────────────────────── -->
-    <div class="rounded-lg border border-gray-700 bg-gray-900/60 p-2 space-y-1">
-      <div class="flex items-center gap-2">
-        <span class="shrink-0 text-xs text-gray-500">WS 地址</span>
-        <input
-          v-model="wsUrlInput"
-          @keydown.enter.prevent="applyWsUrl"
-          :disabled="isConnected || status === 'connecting'"
-          type="text"
-          placeholder="ws://127.0.0.1:19826 或 手机IP:19826"
-          class="min-w-0 flex-1 rounded border border-gray-700 bg-gray-950 px-2 py-1.5 text-xs font-mono text-gray-100 outline-none transition-colors
-                 placeholder-gray-600 focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
-        />
-        <button
-          @click="applyWsUrl"
-          :disabled="isConnected || status === 'connecting' || !isWsUrlDirty"
-          class="rounded bg-blue-700 px-2.5 py-1.5 text-xs text-white hover:bg-blue-600 disabled:opacity-40 disabled:cursor-not-allowed"
-        >应用</button>
-        <button
-          @click="resetWsUrl"
-          :disabled="isConnected || status === 'connecting'"
-          class="rounded bg-gray-700 px-2.5 py-1.5 text-xs text-gray-200 hover:bg-gray-600 disabled:opacity-40 disabled:cursor-not-allowed"
-        >本机</button>
-        <button
-          @click="scanLanAndConnect"
-          :disabled="isConnected || status === 'connecting' || isScanningLan"
-          class="rounded bg-emerald-700 px-2.5 py-1.5 text-xs text-white hover:bg-emerald-600 disabled:opacity-40 disabled:cursor-not-allowed"
-        >{{ isScanningLan ? '扫描中…' : '扫描' }}</button>
-      </div>
-      <p v-if="wsUrlError" class="text-[11px] text-red-400">{{ wsUrlError }}</p>
-      <p v-else-if="scanMessage" class="text-[11px] text-emerald-300">
-        {{ scanMessage }}
-        <span v-if="isScanningLan && scanTotal > 0" class="font-mono text-emerald-400">
-          {{ scannedCount }}/{{ scanTotal }}
-        </span>
-      </p>
-      <p v-else class="text-[11px] text-gray-500">
-        手机局域网控制可填 <span class="font-mono text-gray-400">手机IP:19826</span>，也可扫描自动发现；当前不启用鉴权。
-      </p>
+    <div class="rounded-lg border border-gray-700 bg-gray-900/60 px-3 py-2">
+      <span class="text-xs text-gray-500">仅本机连接：</span>
+      <span class="font-mono text-xs text-gray-300">{{ targetUrl }}</span>
     </div>
 
     <!-- ── 连接控制按钮 ────────────────────────────────────────────────────── -->
     <div class="flex gap-2">
       <button
         v-if="!isConnected"
-        @click="status === 'connecting' ? disconnect() : connectWithTarget()"
+        @click="status === 'connecting' ? disconnect() : connectLocal()"
         class="flex-1 rounded-lg py-2 px-4 text-sm font-medium transition-colors
                text-white"
         :class="status === 'connecting'

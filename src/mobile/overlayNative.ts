@@ -24,7 +24,6 @@ export interface OverlayNativeApi {
   setInputFocus(enabled: boolean): void
   setWindowMode(mode: OverlayWindowMode): void
   getWindowState(): string
-  getLanScanTargets(): string
   copyText(text: string): void
   shareText(text: string): void
 }

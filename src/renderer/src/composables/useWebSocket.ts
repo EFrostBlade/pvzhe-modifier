@@ -123,8 +123,11 @@ if (typeof window !== 'undefined') {
 function loadTargetUrl(): string {
     try {
         const stored = window.localStorage.getItem(WS_URL_STORAGE_KEY)
-        return stored ? normalizeWsUrl(stored) : DEFAULT_WS_URL
+        const normalized = stored ? normalizeWsUrl(stored) : DEFAULT_WS_URL
+        if (stored !== normalized) window.localStorage.setItem(WS_URL_STORAGE_KEY, normalized)
+        return normalized
     } catch {
+        try { window.localStorage.setItem(WS_URL_STORAGE_KEY, DEFAULT_WS_URL) } catch { /* ignore */ }
         return DEFAULT_WS_URL
     }
 }
@@ -132,18 +135,19 @@ function loadTargetUrl(): string {
 function normalizeWsUrl(raw: string): string {
     let value = raw.trim()
     if (!value) return DEFAULT_WS_URL
-    if (value.startsWith('http://')) value = `ws://${value.slice('http://'.length)}`
-    else if (value.startsWith('https://')) value = `wss://${value.slice('https://'.length)}`
-    else if (!/^[a-z][a-z\d+\-.]*:\/\//i.test(value)) value = `ws://${value}`
+    if (!/^[a-z][a-z\d+\-.]*:\/\//i.test(value)) value = `ws://${value}`
 
     const parsed = new URL(value)
-    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
-        throw new Error('仅支持 ws:// 或 wss:// 地址')
+    if (parsed.protocol !== 'ws:') throw new Error('仅支持本机 ws:// 连接')
+    if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+        throw new Error('只允许连接 127.0.0.1')
     }
-    if (!parsed.hostname) throw new Error('缺少主机地址')
-    if (!parsed.port) parsed.port = '19826'
-    if (!parsed.pathname) parsed.pathname = '/'
-    return parsed.toString()
+    if (parsed.port && parsed.port !== '19826') throw new Error('只允许使用 19826 端口')
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+        throw new Error('本机 WS 地址不允许认证信息或查询参数')
+    }
+    if (parsed.pathname !== '/' && parsed.pathname !== '') throw new Error('本机 WS 地址不允许自定义路径')
+    return DEFAULT_WS_URL
 }
 
 // ─── 内部：清除重连定时器 ─────────────────────────────────────────────────────
@@ -260,7 +264,7 @@ export function useWebSocket() {
             try {
                 window.localStorage.setItem(WS_URL_STORAGE_KEY, normalized)
             } catch { /* ignore storage failures */ }
-            appendLog(`WS 地址已设置为 ${normalized}`)
+            appendLog(`WS 地址已固定为 ${normalized}`)
             if (ws.value && ws.value.readyState <= WebSocket.OPEN) {
                 appendLog('WS 地址已修改，请断开后重新连接')
             }

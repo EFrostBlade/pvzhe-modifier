@@ -2,13 +2,8 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 
 interface MainRuntimeOptions {
   buildId?: string
-  storageGranted?: boolean
-  storageMode?: 'manage_all_files' | 'saf' | 'none'
   installed?: boolean
   localModSelected?: boolean
-  modBackupAvailable?: boolean
-  modIntegrity?: 'valid' | 'invalid' | 'unreadable'
-  orphanedBackup?: boolean
   modResumeBytes?: number
   openSocket?: boolean
   dropCommands?: string[]
@@ -21,35 +16,21 @@ interface MainRuntimeOptions {
   apkInstallGranted?: boolean
   notificationPermissionGranted?: boolean
   savedTarget?: string
-  lanTargets?: {
-    networks: Array<{
-      name: string
-      address: string
-      netmask: string
-      prefixLength: number
-      scanPrefix: number
-      hosts: string[]
-    }>
-    hosts: string[]
-  }
+  modCompatible?: boolean
 }
 
 async function installMainRuntime(page: Page, options: MainRuntimeOptions = {}) {
   await page.addInitScript((runtimeOptions: MainRuntimeOptions) => {
-    let storageMode = runtimeOptions.storageMode
-      || (runtimeOptions.storageGranted !== false ? 'manage_all_files' : 'none')
+    if (runtimeOptions.asyncNative) window.confirm = () => true
     let installed = runtimeOptions.installed !== false
     let localModSelected = runtimeOptions.localModSelected === true
-    let modBackupAvailable = runtimeOptions.modBackupAvailable === true
-    let modIntegrity = runtimeOptions.modIntegrity || 'valid'
-    let orphanedBackup = runtimeOptions.orphanedBackup === true
     let modResumeBytes = Math.max(0, runtimeOptions.modResumeBytes || 0)
     let modExport = {
       state: 'idle',
       displayName: '',
       size: 0,
       sha256: '',
-      message: '尚未导出 PCK'
+      message: '旧 PCK 导出流程已停用'
     }
     let apkInstallGranted = runtimeOptions.apkInstallGranted !== false
     let notificationPermissionGranted = runtimeOptions.notificationPermissionGranted !== false
@@ -60,6 +41,7 @@ async function installMainRuntime(page: Page, options: MainRuntimeOptions = {}) 
     const commandDelays = runtimeOptions.commandDelays || {}
     const probeOverrides = runtimeOptions.probeOverrides || {}
     const nativeCalls: string[] = []
+    const nativeRequests: Array<{ method: string; params: Record<string, unknown> }> = []
     const requests: Array<Record<string, unknown>> = []
     let socketCount = 0
     const socketUrls: string[] = []
@@ -80,6 +62,7 @@ async function installMainRuntime(page: Page, options: MainRuntimeOptions = {}) 
 
     ;(window as any).__mainTestState = {
       nativeCalls,
+      nativeRequests,
       requests,
       get socketCount() { return socketCount },
       socketUrls,
@@ -90,9 +73,10 @@ async function installMainRuntime(page: Page, options: MainRuntimeOptions = {}) 
       respond(cmd: string, status = 'ok') { gameSocket?.respond(cmd, status) }
     }
     function invokeNative(raw: string) {
-      const request = JSON.parse(raw) as { id?: string; method?: string }
+      const request = JSON.parse(raw) as { id?: string; method?: string; params?: Record<string, unknown> }
       const method = String(request.method || '')
       nativeCalls.push(method)
+      nativeRequests.push({ method, params: request.params || {} })
       let data: unknown = null
 
       if (method === 'getAppInfo') {
@@ -105,24 +89,20 @@ async function installMainRuntime(page: Page, options: MainRuntimeOptions = {}) 
         }
       } else if (method === 'checkStoragePermission') {
         data = {
-          granted: storageMode !== 'none',
-          mode: storageMode,
-          message: storageMode === 'saf' ? '已授权 PVZHybridR/Mods 目录' : '请选择内部存储/PVZHybridR/Mods 目录'
+          granted: true,
+          mode: 'none',
+          message: 'pmod 由游戏导入，无需共享存储权限'
         }
-      }
-      else if (method === 'openModStorageDirectoryPicker') {
-        storageMode = 'saf'
-        data = null
       }
       else if (method === 'getLocalModSource') {
         data = localModSelected
           ? {
               selected: true,
-              displayName: 'WsCheat-local.pck',
+              displayName: 'WsCheat-local.pmod',
               size: 1024 * 1024,
-              message: '已选择 WsCheat-local.pck'
+              message: '已选择 WsCheat-local.pmod'
             }
-          : { selected: false, displayName: '', size: 0, message: '未选择本地 PCK' }
+          : { selected: false, displayName: '', size: 0, message: '未选择本地 pmod' }
       }
       else if (method === 'openLocalModFilePicker') {
         localModSelected = true
@@ -138,74 +118,54 @@ async function installMainRuntime(page: Page, options: MainRuntimeOptions = {}) 
       else if (method === 'checkOverlayPermission') data = { granted: true, running: false }
       else if (method === 'getOverlaySettings') data = { size: 'normal', opacity: 0.92 }
       else if (method === 'getModStatus') {
-        const recoveredFromBackup = orphanedBackup
-        if (recoveredFromBackup) {
-          orphanedBackup = false
-          installed = true
-          modIntegrity = 'valid'
-          modBackupAvailable = false
-        }
         data = {
-          installed: installed && modIntegrity === 'valid',
+          installed,
           filePresent: installed,
-          integrity: installed ? modIntegrity : 'missing',
+          integrity: installed ? 'valid' : 'missing',
           active: false,
-          path: '/sdcard/PVZHybridR/Mods/WsCheat.pck',
-          version: '0.25.0',
+          path: '游戏 user://Mods（由游戏导入）',
+          version: '1.6.1',
           activeVersion: '',
           needsUpdate: false,
-          message: recoveredFromBackup
-            ? '已从遗留备份恢复上一版本 PCK；Mod 文件已安装并通过 PCK 头部校验'
-            : !installed
-            ? '尚未安装 Mod'
-            : modIntegrity === 'invalid'
-              ? '现有文件不是有效的 Godot PCK；请重新安装或恢复上一版'
-              : modIntegrity === 'unreadable'
-                ? '无法读取现有 PCK: 测试读取失败'
-                : 'Mod 文件已安装并通过 PCK 头部校验'
+          message: !installed
+            ? '尚未向游戏交付 WsCheat.pmod'
+            : 'pmod 已交付给游戏；实际安装状态由游戏内 Mod 管理器确认'
         }
       } else if (method === 'getModBackupStatus') {
-        data = modBackupAvailable
-          ? { available: true, message: '已保留上一版本 PCK，可按住恢复' }
-          : { available: false, message: '没有可恢复的上一版本 PCK' }
+        data = { available: false, message: 'pmod 回退由游戏内 Mod 管理器处理' }
       } else if (method === 'getModDownloadResumeStatus') {
         data = modResumeBytes > 0
           ? {
               available: true,
               downloadedBytes: modResumeBytes,
-              version: '0.25.0',
-              message: '已保留同版本 PCK 暂存，可继续下载'
+              version: '1.6.1',
+              message: '已保留同版本 pmod 暂存，可继续下载'
             }
-          : { available: false, downloadedBytes: 0, version: '', message: '没有可继续的 PCK 下载' }
+          : { available: false, downloadedBytes: 0, version: '', message: '没有可继续的 pmod 下载' }
       } else if (method === 'getModExportStatus') {
         data = modExport
-      } else if (method === 'openModExportFilePicker') {
-        modExport = {
-          state: 'complete',
-          displayName: 'WsCheat-backup.pck',
-          size: 1024 * 1024,
-          sha256: 'A'.repeat(64),
-          message: 'PCK 备份已导出并校验完成'
+      } else if (method === 'checkModCompatibility') {
+        const compatible = runtimeOptions.modCompatible !== false
+        data = {
+          compatible,
+          gameVersion: compatible ? '0.26.1.0' : '0.27.0.0',
+          supportedGameVersions: ['0.26.1'],
+          source: request.params?.source === 'local_mod' ? 'local' : 'remote',
+          packageSha256: 'A'.repeat(64),
+          warning: compatible ? '' : '当前 pmod 未声明支持已安装游戏 0.27.0.0，继续可能导致功能异常或游戏崩溃。'
         }
-        data = null
       } else if (method === 'installOrUpdateMod') {
         if (modInstallCancelled) {
           data = { success: false, message: '已取消 Mod 下载，已保留同版本暂存内容；下次安装将继续下载' }
         } else {
           installed = true
-          modIntegrity = 'valid'
-          modBackupAvailable = true
           modResumeBytes = 0
-          data = { success: true, message: 'WsCheat.pck 已安装' }
+          data = { success: true, message: 'WsCheat.pmod 已交付并启动游戏；请在游戏内确认加载状态' }
         }
       } else if (method === 'installLocalMod') {
         installed = true
-        modIntegrity = 'valid'
-        modBackupAvailable = true
         localModSelected = false
-        data = { success: true, message: '本地 WsCheat.pck 已安装' }
-      } else if (method === 'restoreModBackup') {
-        data = { success: true, message: '已恢复上一版本 PCK；完全退出并重新启动游戏后生效' }
+        data = { success: true, message: 'WsCheat.pmod 已交付并启动游戏；请在游戏内确认加载状态' }
       } else if (method === 'installOrUpdateApp') {
         data = { success: true, message: '已打开 Android 修改器安装界面' }
       } else if (method === 'launchGame') data = { success: true, message: '已启动游戏' }
@@ -213,19 +173,6 @@ async function installMainRuntime(page: Page, options: MainRuntimeOptions = {}) 
       else if (method === 'stopOverlay') data = { success: true, message: '悬浮窗已关闭' }
       else if (method === 'requestQuickSettingsTile') data = { success: true, message: '已请求系统添加 WsCheat 悬浮窗快捷开关' }
       else if (method === 'updateOverlaySettings') data = { success: true, message: '设置已保存' }
-      else if (method === 'getLanScanTargets') {
-        data = runtimeOptions.lanTargets || {
-          networks: [{
-            name: 'wlan0',
-            address: '192.168.2.199',
-            netmask: '255.255.255.0',
-            prefixLength: 24,
-            scanPrefix: 30,
-            hosts: ['192.168.2.199']
-          }],
-          hosts: ['192.168.2.199']
-        }
-      }
 
       return JSON.stringify({ id: request.id, ok: true, data })
     }
@@ -248,8 +195,8 @@ async function installMainRuntime(page: Page, options: MainRuntimeOptions = {}) 
                   message: updatingApp
                     ? '正在下载 Android 修改器 APK'
                     : installingLocalMod
-                      ? '正在读取 WsCheat-local.pck'
-                      : '正在下载 WsCheat.pck'
+                      ? '正在读取 WsCheat-local.pmod'
+                      : '正在下载 WsCheat.pmod'
                 })
               )
             }, Math.max(10, Math.floor(delay / 2)))
@@ -420,7 +367,7 @@ test('installed Mod auto-connects and confirms the connected build ID', async ({
   expect(await page.evaluate(() => (window as any).__mainTestState.socketCount)).toBe(1)
 })
 
-test('Android main app keeps a saved WS target across launches', async ({ page }) => {
+test('Android main app resets a legacy remote WS target to loopback', async ({ page }) => {
   await installMainRuntime(page, {
     buildId: '0.25.0-test-build',
     savedTarget: 'ws://192.168.2.40:19826/'
@@ -428,46 +375,13 @@ test('Android main app keeps a saved WS target across launches', async ({ page }
   await page.goto('/')
 
   await expect(page.getByText('WS 已连接，Mod 运行态已确认')).toBeVisible()
-  await expect(page.getByTestId('ws-target-input')).toHaveValue('ws://192.168.2.40:19826/')
+  await expect(page.getByText('ws://127.0.0.1:19826', { exact: true })).toBeVisible()
   const gameSocketUrls = await page.evaluate(() => (
     ((window as any).__mainTestState.socketUrls as string[]).filter(url => url.includes(':19826'))
   ))
-  expect(gameSocketUrls[0]).toBe('ws://192.168.2.40:19826/')
-})
-
-test('Android main app discovers a LAN WsCheat endpoint and connects to it', async ({ page }) => {
-  await installMainRuntime(page, { installed: false })
-  await page.goto('/')
-
-  await page.getByTestId('lan-scan').click()
-  await expect(page.getByTestId('ws-target-input')).toHaveValue('ws://192.168.2.199:19826/')
-  await expect(page.getByText('已发现 WsCheat: ws://192.168.2.199:19826/，正在连接…')).toBeVisible()
-  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).toContain('getLanScanTargets')
-})
-
-test('LAN discovery can be cancelled before a host responds', async ({ page }) => {
-  await installMainRuntime(page, {
-    installed: false,
-    openSocket: false,
-    lanTargets: {
-      networks: [{
-        name: 'wlan0',
-        address: '192.168.2.199',
-        netmask: '255.255.255.0',
-        prefixLength: 24,
-        scanPrefix: 30,
-        hosts: ['192.168.2.199', '192.168.2.200', '192.168.2.201', '192.168.2.202']
-      }],
-      hosts: ['192.168.2.199', '192.168.2.200', '192.168.2.201', '192.168.2.202']
-    }
-  })
-  await page.goto('/')
-
-  await page.getByTestId('lan-scan').click()
-  await expect(page.getByTestId('lan-scan-cancel')).toBeVisible()
-  await page.getByTestId('lan-scan-cancel').click()
-  await expect(page.getByText('已取消局域网扫描')).toBeVisible()
-  await expect(page.getByTestId('lan-scan-cancel')).toHaveCount(0)
+  expect(gameSocketUrls[0]).toBe('ws://127.0.0.1:19826')
+  expect(gameSocketUrls).not.toContain('ws://192.168.2.40:19826/')
+  expect(await page.evaluate(() => localStorage.getItem('pvzhe.wsUrl'))).toBe('ws://127.0.0.1:19826')
 })
 
 test('Android main app requests the system quick-settings tile', async ({ page }) => {
@@ -501,30 +415,87 @@ test('compat probe without mod_build_id is not accepted as active', async ({ pag
   await expect(page.getByText('未确认', { exact: true })).toBeVisible()
 })
 
-test('Mod directory selection is the first main action and does not start WS', async ({ page }) => {
-  await installMainRuntime(page, { storageGranted: false, installed: false })
+test('Android pmod install does not request shared storage and requires cold-start confirmation', async ({ page }) => {
+  await installMainRuntime(page, { installed: false, openSocket: false })
   await page.goto('/')
 
-  await expect(page.getByTestId('main-action')).toHaveText('选择 Mod 目录')
+  await expect(page.getByTestId('main-action')).toHaveText('安装并启动游戏')
+  await expect(page.getByTestId('storage-all-files')).toHaveCount(0)
+  await expect(page.getByText('Mod 交付', { exact: true })).toBeVisible()
+
+  page.once('dialog', dialog => dialog.dismiss())
   await page.getByTestId('main-action').click()
-  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).toContain('openModStorageDirectoryPicker')
-  expect(await page.evaluate(() => (window as any).__mainTestState.socketCount)).toBe(0)
+  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).not.toContain('installOrUpdateMod')
+  await expect(page.getByText('已取消 Mod 安装')).toBeVisible()
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByTestId('main-action').click()
+  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).toContain('installOrUpdateMod')
+  const installRequest = await page.evaluate(() => {
+    const requests = (window as any).__mainTestState.nativeRequests as Array<{ method: string; params: Record<string, unknown> }>
+    return requests.filter(request => request.method === 'installOrUpdateMod').pop()
+  })
+  expect(installRequest?.params.allowUnsupportedGameVersion).toBe(false)
+  expect(installRequest?.params.confirmedGameVersion).toBe('0.26.1.0')
+  expect(installRequest?.params.confirmedPackageSha256).toBe('A'.repeat(64))
+  await expect(page.getByText('WsCheat.pmod 已交付并启动游戏；请在游戏内确认加载状态')).toBeVisible()
 })
 
-test('all-files access remains an explicit fallback and SAF status unlocks Mod installation', async ({ page }) => {
-  await installMainRuntime(page, { storageGranted: false, installed: false, openSocket: false })
+test('Android pmod install warns on an unsupported game and only bypasses the version gate after confirmation', async ({ page }) => {
+  await installMainRuntime(page, { installed: false, openSocket: false, modCompatible: false })
   await page.goto('/')
 
-  await page.getByTestId('storage-all-files').click()
-  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).toContain('openStoragePermissionSettings')
-
+  let warning = ''
+  page.once('dialog', async dialog => {
+    warning = dialog.message()
+    await dialog.dismiss()
+  })
   await page.getByTestId('main-action').click()
+  expect(warning).toContain('0.27.0.0')
+  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).not.toContain('installOrUpdateMod')
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByTestId('main-action').click()
+  await expect(page.getByText('WsCheat.pmod 已交付并启动游戏；请在游戏内确认加载状态')).toBeVisible()
+  const installRequest = await page.evaluate(() => {
+    const requests = (window as any).__mainTestState.nativeRequests as Array<{ method: string; params: Record<string, unknown> }>
+    return requests.filter(request => request.method === 'installOrUpdateMod').pop()
+  })
+  expect(installRequest?.params.allowUnsupportedGameVersion).toBe(true)
+  expect(installRequest?.params.confirmedGameVersion).toBe('0.27.0.0')
+  expect(installRequest?.params.confirmedPackageSha256).toBe('A'.repeat(64))
+})
+
+test('Android local pmod unsupported override is bound to the confirmed package and game version', async ({ page }) => {
+  await installMainRuntime(page, { installed: false, openSocket: false, modCompatible: false })
+  await page.goto('/')
+
+  await page.getByTestId('local-mod-select').click()
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-  await expect(page.getByText('目录已授权', { exact: true })).toBeVisible()
-  await expect(page.getByTestId('main-action')).toHaveText('安装 Mod')
+  await expect(page.getByTestId('local-mod-install')).toBeVisible()
+
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByTestId('local-mod-install').click()
+  const installRequest = await page.evaluate(() => {
+    const requests = (window as any).__mainTestState.nativeRequests as Array<{ method: string; params: Record<string, unknown> }>
+    return requests.filter(request => request.method === 'installLocalMod').pop()
+  })
+  expect(installRequest?.params.allowUnsupportedGameVersion).toBe(true)
+  expect(installRequest?.params.confirmedGameVersion).toBe('0.27.0.0')
+  expect(installRequest?.params.confirmedPackageSha256).toBe('A'.repeat(64))
 })
 
-test('Android main app installs an explicitly selected local PCK through the native bridge', async ({ page }) => {
+test('Android pmod delivery can be retried when the game has not confirmed the runtime', async ({ page }) => {
+  await installMainRuntime(page, { installed: true, openSocket: false })
+  await page.goto('/')
+
+  await expect(page.getByTestId('mod-redeliver')).toBeVisible()
+  page.once('dialog', dialog => dialog.accept())
+  await page.getByTestId('mod-redeliver').click()
+  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).toContain('installOrUpdateMod')
+})
+
+test('Android main app hands an explicitly selected local pmod to the native bridge', async ({ page }) => {
   await installMainRuntime(page, { installed: false, openSocket: false })
   await page.goto('/')
 
@@ -532,17 +503,18 @@ test('Android main app installs an explicitly selected local PCK through the nat
   expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).toContain('openLocalModFilePicker')
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect(page.getByTestId('local-mod-install')).toBeVisible()
-  await expect(page.getByText('WsCheat-local.pck', { exact: false })).toBeVisible()
+  await expect(page.getByText('WsCheat-local.pmod', { exact: false })).toBeVisible()
   expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).not.toContain('installLocalMod')
   expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).not.toContain('installOrUpdateMod')
 
+  page.once('dialog', dialog => dialog.accept())
   await page.getByTestId('local-mod-install').click()
   expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).toContain('installLocalMod')
-  await expect(page.getByText('本地 WsCheat.pck 已安装')).toBeVisible()
+  await expect(page.getByText('WsCheat.pmod 已交付并启动游戏；请在游戏内确认加载状态')).toBeVisible()
   await expect(page.getByTestId('local-mod-install')).toHaveCount(0)
 })
 
-test('Android main app refreshes a local PCK selection reported by native import', async ({ page }) => {
+test('Android main app refreshes a local pmod selection reported by native import', async ({ page }) => {
   await installMainRuntime(page, { openSocket: false })
   await page.goto('/')
 
@@ -554,67 +526,12 @@ test('Android main app refreshes a local PCK selection reported by native import
   await expect(page.getByTestId('local-mod-install')).toBeVisible()
 })
 
-test('Android main app requires a hold before restoring the previous PCK', async ({ page }) => {
-  await installMainRuntime(page, { modBackupAvailable: true, openSocket: false })
-  await page.goto('/')
-
-  const restore = page.getByTestId('mod-backup-restore')
-  await expect(restore).toBeVisible()
-  await restore.dispatchEvent('pointerdown')
-  await page.waitForTimeout(250)
-  await restore.dispatchEvent('pointerup')
-  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).not.toContain('restoreModBackup')
-
-  await restore.dispatchEvent('pointerdown')
-  await page.waitForTimeout(650)
-  await restore.dispatchEvent('pointerup')
-  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).toContain('restoreModBackup')
-  await expect(page.getByText('已恢复上一版本 PCK；完全退出并重新启动游戏后生效')).toBeVisible()
-})
-
-test('Android main app flags an invalid PCK and does not auto-connect it', async ({ page }) => {
-  await installMainRuntime(page, {
-    installed: true,
-    modIntegrity: 'invalid',
-    modBackupAvailable: true
-  })
-  await page.goto('/')
-
-  await expect(page.getByText('PCK 异常', { exact: true })).toBeVisible()
-  await expect(page.getByText('现有文件不是有效的 Godot PCK；请重新安装或恢复上一版')).toBeVisible()
-  await expect(page.getByTestId('main-action')).toHaveText('安装 Mod')
-  await expect(page.getByTestId('mod-backup-restore')).toBeVisible()
-  await expect(page.getByTestId('mod-export')).toHaveCount(0)
-  expect(await page.evaluate(() => (window as any).__mainTestState.socketCount)).toBe(0)
-})
-
-test('Android main app resumes an interrupted PCK replacement from its orphaned backup', async ({ page }) => {
-  await installMainRuntime(page, { installed: false, orphanedBackup: true })
-  await page.goto('/')
-
-  await expect(page.getByText('已从遗留备份恢复上一版本 PCK', { exact: false })).toBeVisible()
-  await expect(page.getByText('已安装', { exact: true })).toBeVisible()
-  await expect.poll(() => page.evaluate(() => (window as any).__mainTestState.socketCount)).toBe(1)
-})
-
-test('Android main app exports the current valid PCK through the native bridge', async ({ page }) => {
-  await installMainRuntime(page, { openSocket: false })
-  await page.goto('/')
-
-  await page.getByTestId('mod-export').click()
-  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).toContain('openModExportFilePicker')
-  await expect(page.getByText('WsCheat-backup.pck', { exact: false })).toBeVisible()
-  await expect(page.getByText('PCK 备份已导出并校验完成')).toBeVisible()
-  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).not.toContain('installOrUpdateMod')
-  expect(await page.evaluate(() => (window as any).__mainTestState.nativeCalls)).not.toContain('installLocalMod')
-})
-
-test('Android main app exposes a matching partial PCK as a resumable download', async ({ page }) => {
+test('Android main app exposes a matching partial pmod as a resumable download', async ({ page }) => {
   await installMainRuntime(page, { installed: false, openSocket: false, modResumeBytes: 5 * 1024 * 1024 })
   await page.goto('/')
 
-  await expect(page.getByTestId('main-action')).toHaveText('继续下载 Mod')
-  await expect(page.getByText('已保留同版本 PCK 暂存，可继续下载')).toBeVisible()
+  await expect(page.getByTestId('main-action')).toHaveText('继续下载并交付')
+  await expect(page.getByText('已保留同版本 pmod 暂存，可继续下载')).toBeVisible()
   await expect(page.getByText('5.0 MB')).toBeVisible()
   expect(await page.evaluate(() => (window as any).__mainTestState.socketCount)).toBe(0)
 })
@@ -637,25 +554,27 @@ test('async native install keeps the WebView responsive while work is pending', 
     nativeDelayMs: 300
   })
   await page.goto('/')
+  await page.evaluate(() => { window.confirm = () => true })
 
   const mainAction = page.getByTestId('main-action')
-  await expect(mainAction).toHaveText('安装 Mod')
+  await expect(mainAction).toHaveText('安装并启动游戏')
+  await expect(mainAction).toBeEnabled()
   await mainAction.click()
   await expect(mainAction).toHaveText('处理中...')
-  await expect(page.getByText('正在安装 Mod...')).toBeVisible()
+  await expect(page.getByText('正在下载并交付 pmod...')).toBeVisible()
   const progress = page.getByTestId('install-progress')
-  await expect(progress).toContainText('正在下载 WsCheat.pck')
+  await expect(progress).toContainText('正在下载 WsCheat.pmod')
   await expect(progress).toContainText('50%')
   await testInfo.attach('android-install-progress', {
     body: await page.screenshot({ animations: 'disabled' }),
     contentType: 'image/png'
   })
-  await expect(page.getByText('WsCheat.pck 已安装')).toBeVisible()
+  await expect(page.getByText('WsCheat.pmod 已交付并启动游戏；请在游戏内确认加载状态')).toBeVisible()
   await expect(mainAction).toHaveText('等待连接')
   expect(await page.evaluate(() => (window as any).__mainTestState.socketCount)).toBe(1)
 })
 
-test('Android main app cancels a remote PCK download without queueing behind it', async ({ page }) => {
+test('Android main app cancels a remote pmod download without queueing behind it', async ({ page }) => {
   await installMainRuntime(page, {
     installed: false,
     openSocket: false,
@@ -663,9 +582,10 @@ test('Android main app cancels a remote PCK download without queueing behind it'
     nativeDelayMs: 1000
   })
   await page.goto('/')
+  await page.evaluate(() => { window.confirm = () => true })
 
   const mainAction = page.getByTestId('main-action')
-  await expect(mainAction).toHaveText('安装 Mod')
+  await expect(mainAction).toHaveText('安装并启动游戏')
   await mainAction.click()
   await expect(page.getByTestId('mod-install-cancel')).toBeVisible()
   await page.getByTestId('mod-install-cancel').click()
@@ -696,8 +616,7 @@ test('app update reports APK progress without blocking the WebView', async ({ pa
   await expect(updateAction).toHaveText('处理中...')
   const progress = page.getByTestId('install-progress')
   await expect(progress).toHaveAttribute('aria-label', 'Android 修改器更新进度')
-  await expect(progress).toContainText('正在下载 Android 修改器 APK')
-  await expect(progress).toContainText('50%')
+  await expect(progress).toContainText(/正在下载 Android 修改器 APK[\s\S]*50%/)
   await testInfo.attach('android-app-update-progress', {
     body: await page.screenshot({ animations: 'disabled' }),
     contentType: 'image/png'
@@ -762,7 +681,6 @@ test('same-command responses settle pending actions in FIFO order', async ({ pag
 
 test('removed quick actions do not consume visible customization slots', async ({ page }) => {
   await installMainRuntime(page, {
-    storageGranted: false,
     installed: false,
     quickActionIds: ['removed_legacy_action', 'sun_500']
   })
@@ -778,7 +696,6 @@ test('removed quick actions do not consume visible customization slots', async (
 
 test('an explicitly empty quick action list stays empty', async ({ page }) => {
   await installMainRuntime(page, {
-    storageGranted: false,
     installed: false,
     quickActionIds: []
   })

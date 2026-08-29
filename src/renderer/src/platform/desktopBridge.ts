@@ -15,7 +15,7 @@ export const desktopBridge: PlatformBridge = {
       active: false,
       path: '',
       needsUpdate: false,
-      message: '桌面端仍使用现有 Mod 管理面板'
+      message: '桌面端使用原生 pmod 管理面板'
     }
   },
   async getModBackupStatus() {
@@ -26,6 +26,9 @@ export const desktopBridge: PlatformBridge = {
   },
   async getModExportStatus() {
     return { state: 'idle' as const, displayName: '', size: 0, message: '桌面端请使用左侧 Mod 管理面板' }
+  },
+  async checkModCompatibility() {
+    return { compatible: true, gameVersion: '', supportedGameVersions: [], source: 'unknown' as const, packageSha256: '' }
   },
   async installOrUpdateMod() {
     return { success: false, message: '桌面端请使用左侧 Mod 管理面板' }
@@ -89,8 +92,5 @@ export const desktopBridge: PlatformBridge = {
   },
   async listGamePackages() {
     return []
-  },
-  async getLanScanTargets() {
-    return window.api.getLanScanTargets()
   }
 }

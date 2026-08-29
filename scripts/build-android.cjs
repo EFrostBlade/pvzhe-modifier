@@ -6,6 +6,15 @@ const { spawnSync } = require('child_process')
 const root = path.resolve(__dirname, '..')
 const androidProject = path.join(root, 'android-control')
 const variant = (process.argv[2] || 'debug').toLowerCase()
+const bundledPmodDirectory = path.join(
+  androidProject,
+  'app',
+  'src',
+  'main',
+  'assets',
+  'bundled'
+)
+const bundledPmodTarget = path.join(bundledPmodDirectory, 'WsCheat.pmod')
 
 if (!['debug', 'release', 'test', 'lint'].includes(variant)) {
   console.error('Usage: node scripts/build-android.cjs <debug|release|test|lint>')
@@ -60,6 +69,23 @@ function validateAndroidBuildOverrides() {
 }
 
 validateAndroidBuildOverrides()
+
+function prepareBundledPmod() {
+  fs.rmSync(bundledPmodDirectory, { recursive: true, force: true })
+  const source = (process.env.PVZHE_ANDROID_BUNDLED_PMOD || '').trim()
+  if (!source) return
+  const resolved = path.resolve(source)
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+    failBuildConfig(`PVZHE_ANDROID_BUNDLED_PMOD 不存在或不是文件: ${resolved}`)
+  }
+  fs.mkdirSync(bundledPmodDirectory, { recursive: true })
+  fs.copyFileSync(resolved, bundledPmodTarget)
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(resolved)).digest('hex').toUpperCase()
+  console.log(`Bundled pmod: ${resolved}`)
+  console.log(`Bundled pmod SHA256: ${hash}`)
+}
+
+prepareBundledPmod()
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {

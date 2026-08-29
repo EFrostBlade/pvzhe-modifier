@@ -15,10 +15,10 @@
 - FireComponent 编辑：0.25 当前实例的白名单射速/弹种代理，以及未来实例的 Definition 基础覆盖
 - Experimental 固定内容花瓶预览；只显示游戏运行时已经确定内容的花瓶
 
-PC C# 版本启动时，编辑器会按服务端 manifest 校验并 patch 匹配的
-`data_PlantsVsZombies_windows_x86_64/PlantsVsZombies.dll`，同时安装
-`Mods/WsCheat.Patches.dll` 和 `Mods/WsCheat.pck`。未知 DLL 版本会拒绝修改，
-游戏主 PCK 不会被重写；Android 控制端继续只使用 PCK。
+PC 和 Android 使用同一份游戏原生 `WsCheat.pmod`。桌面编辑器将包安装到
+Godot `user://Mods` 并写入启用清单；Android 控制端通过
+FileProvider 临时授权将包交给正式游戏导入到 `user://Mods`；不再写共享目录
+中的 PCK，不修改游戏 DLL，也不申请共享存储权限。
 
 ## 技术栈
 
@@ -69,11 +69,8 @@ npm run build
 npm run electron:build
 ```
 
-当前正式 PC 版本为 `1.0.10`。安装包内置自包含 DLL patcher，正式 0.25.5
-游戏 DLL 只在输入 SHA256 匹配服务端 manifest 时才会生成补丁并原子替换。
-
-当前版本支持下载并校验 `WsCheat.GameplayPatchProfile.json`，始终从 hash 匹配的
-原始 DLL 备份生成 native patch。未知 DLL 和旧版本 DLL 默认拒绝修补。
+当前 PC 版本为 `1.1.0`。安装包内置 `WsCheat.pmod`，只支持已经提供原生
+XWMod 加载器的游戏版本。安装和更新要求游戏已完全关闭。
 
 常用验证命令：
 
@@ -96,8 +93,8 @@ npm run publish:server-update
 `server/config.toml` 中的 `[download].public_base_url`，将服务端 `latest.yml`
 里的安装包地址改写为 Caddy 下载地址。
 
-`WsCheat.pck` 和 DLL payload 的本地发布目标由各自在 `config.toml` 中的
-下载 URL 推导，因此正式 0.25.5 产物会进入 `server/public/mod/0.25.5/`。
+`WsCheat.pmod` 的发布目标由 `config.toml` 中 `[pmod].download_url` 推导。
+PC 与 Android 共用同一版本、URL 和 SHA-256；发布脚本不再复制 PCK 或 DLL payload。
 
 ## 项目结构
 
@@ -118,7 +115,8 @@ src/renderer/src/composables/   WebSocket、游戏状态和功能状态封装
 ws://127.0.0.1:19826
 ```
 
-请先启动游戏并确认 Mod 已加载，再在客户端中连接。当前 C# 适配不提供 relay 联机入口。
+请先启动游戏并确认 Mod 已加载，再在客户端中连接。客户端只允许本机 loopback
+连接，不提供手工远程地址或局域网扫描。
 
 自动更新、Mod 更新和 relay 后端地址默认使用公开占位配置。自行部署服务时，可参考 `.env.example` 创建本地 `.env.local`，通过 `PVZHE_UPDATE_SERVER` 和 `PVZHE_RELAY_CONTROL_URL` 在开发或打包时内置自己的服务地址。
 

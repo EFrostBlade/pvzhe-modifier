@@ -1,21 +1,15 @@
-/**
- * Mod 热更新模块
- * 职责：
- *   1. checkModUpdate  — 请求服务端比对版本号，判断是否需要更新
- *   2. downloadMod     — 流式下载 .pck 并实时推送进度，完成后覆盖安装并写入 version.json
- *
- * 版本检测设计：
- *   服务端 /api/check-update 返回 { mod: { version, download_url, sha256 }, app: { version, download_url } }
- *   客户端将服务端 mod.version 与本地 Mods/version.json 中记录的 modVersion 进行比对。
- *   版本号不同则触发更新下载；安装完成后将服务端版本号写入 version.json。
- */
-import {
-    existsSync, mkdirSync, createWriteStream,
-    unlinkSync, writeFileSync, readFileSync, renameSync
-} from 'fs'
-import { createHash, randomBytes } from 'crypto'
+import { createWriteStream, existsSync, mkdirSync, unlinkSync } from 'fs'
 import { join } from 'path'
 import { net, type BrowserWindow } from 'electron'
+import {
+    MAX_PMOD_BYTES,
+    assertGameClosed,
+    assertSupportedGameVersion,
+    getGodotModsDir,
+    getInstalledPmodPath,
+    installValidatedPmod,
+    validatePmod
+} from './pmod-package'
 
 declare const __PVZHE_UPDATE_SERVER__: string
 
@@ -23,35 +17,28 @@ const DEFAULT_UPDATE_SERVER = typeof __PVZHE_UPDATE_SERVER__ === 'string'
     ? __PVZHE_UPDATE_SERVER__
     : 'http://127.0.0.1:13669'
 const UPDATE_SERVER = (process.env['PVZHE_UPDATE_SERVER'] || DEFAULT_UPDATE_SERVER).replace(/\/$/, '')
-const VERSION_FILE = 'version.json'
+const MAX_UPDATE_METADATA_BYTES = 1024 * 1024
 
-interface FileReplacement {
-    targetPath: string
-    previousPath?: string
-}
-
-interface VersionRecord {
-    modVersion: string
+interface PmodUpdateInfo {
+    version: string
+    mod_id: string
+    file_name: string
+    download_url: string
+    sha256: string
+    supported_game_versions: string[]
+    runtime_api_version: number
+    bridge_protocol: number
 }
 
 interface CheckUpdateResponse {
-    mod: {
-        version: string
-        download_url: string
-        sha256: string
-    }
-    app: {
-        version: string
-        download_url: string
-    }
+    pmod: PmodUpdateInfo
 }
 
 type ResponseHeaders = Record<string, string | string[] | undefined>
 
 function getHeader(headers: ResponseHeaders, name: string): string | undefined {
     const value = headers[name.toLowerCase()] ?? headers[name]
-    if (Array.isArray(value)) return value[0]
-    return value
+    return Array.isArray(value) ? value[0] : value
 }
 
 function getJson<T>(url: string, timeoutMs: number): Promise<T> {
@@ -62,37 +49,49 @@ function getJson<T>(url: string, timeoutMs: number): Promise<T> {
         const timer = setTimeout(() => {
             finished = true
             request.abort()
-            reject(new Error(`request timeout after ${timeoutMs}ms: ${url}`))
+            reject(new Error(`请求超时 (${timeoutMs} ms): ${url}`))
         }, timeoutMs)
-
-        const fail = (err: Error): void => {
+        const fail = (error: Error): void => {
             if (finished) return
             finished = true
             clearTimeout(timer)
-            reject(err)
+            reject(error)
         }
-
         request.setHeader('Accept', 'application/json')
-        request.on('response', (response) => {
+        request.on('response', response => {
             const chunks: Buffer[] = []
-            response.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)))
+            const contentLengthText = getHeader(response.headers as ResponseHeaders, 'content-length')
+            const contentLength = contentLengthText ? Number.parseInt(contentLengthText, 10) : 0
+            if ((contentLengthText && (!Number.isFinite(contentLength) || contentLength < 0))
+                || contentLength > MAX_UPDATE_METADATA_BYTES) {
+                request.abort()
+                fail(new Error('更新响应大小无效或超过 1 MiB 限制'))
+                return
+            }
+            let received = 0
+            response.on('data', (chunk: Buffer) => {
+                if (finished) return
+                received += chunk.length
+                if (received > MAX_UPDATE_METADATA_BYTES) {
+                    request.abort()
+                    fail(new Error('更新响应数据超过 1 MiB 限制'))
+                    return
+                }
+                chunks.push(Buffer.from(chunk))
+            })
             response.on('end', () => {
                 if (finished) return
                 finished = true
                 clearTimeout(timer)
-
-                const body = Buffer.concat(chunks).toString('utf-8')
                 const statusCode = response.statusCode ?? 0
                 if (statusCode < 200 || statusCode >= 300) {
-                    reject(new Error(`request failed with HTTP ${statusCode}: ${url}`))
+                    reject(new Error(`更新服务返回 HTTP ${statusCode}`))
                     return
                 }
-
                 try {
-                    resolve(JSON.parse(body) as T)
-                } catch (err) {
-                    const msg = err instanceof Error ? err.message : String(err)
-                    reject(new Error(`invalid JSON from ${url}: ${msg}`))
+                    resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as T)
+                } catch (error) {
+                    reject(new Error(`更新响应不是有效 JSON: ${error instanceof Error ? error.message : String(error)}`))
                 }
             })
             response.on('error', fail)
@@ -102,70 +101,29 @@ function getJson<T>(url: string, timeoutMs: number): Promise<T> {
     })
 }
 
-function readVersionRecord(gameDir: string): VersionRecord {
-    try {
-        const versionPath = join(gameDir, 'Mods', VERSION_FILE)
-        if (!existsSync(versionPath)) return { modVersion: '0.0.0' }
-        return JSON.parse(readFileSync(versionPath, 'utf-8')) as VersionRecord
-    } catch {
-        return { modVersion: '0.0.0' }
+function validateUpdateInfo(info: PmodUpdateInfo): void {
+    if (info.mod_id !== 'frostblade.wscheat') throw new Error('更新服务返回了不受支持的 Mod ID')
+    if (info.file_name !== 'WsCheat.pmod') throw new Error('更新服务返回了不受支持的 pmod 文件名')
+    if (!info.version || !info.download_url || !/^[A-Fa-f0-9]{64}$/.test(info.sha256)) {
+        throw new Error('更新服务缺少可验证的 pmod 版本、地址或 SHA256')
+    }
+    if (info.runtime_api_version !== 1 || info.bridge_protocol !== 2) {
+        throw new Error(`pmod 协议不兼容 (runtime API ${info.runtime_api_version}, bridge ${info.bridge_protocol})`)
+    }
+    if (!Array.isArray(info.supported_game_versions) || info.supported_game_versions.length === 0) {
+        throw new Error('更新服务缺少 pmod 支持的游戏版本')
+    }
+    const downloadUrl = new URL(info.download_url)
+    if (!['http:', 'https:'].includes(downloadUrl.protocol) || downloadUrl.username || downloadUrl.password || downloadUrl.hash) {
+        throw new Error('pmod 下载地址必须是无凭据和片段的 HTTP(S) URL')
     }
 }
 
-function uniqueStamp(): string {
-    return `${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}`
-}
-
-function safeUnlink(filePath: string): void {
-    try { unlinkSync(filePath) } catch { /* ignore */ }
-}
-
-function moveFileAtomically(sourcePath: string, targetPath: string): FileReplacement {
-    const previousPath = `${targetPath}.${uniqueStamp()}.previous`
-    const hadPrevious = existsSync(targetPath)
-    let previousMoved = false
-
-    try {
-        if (hadPrevious) {
-            renameSync(targetPath, previousPath)
-            previousMoved = true
-        }
-        renameSync(sourcePath, targetPath)
-    } catch (err) {
-        if (previousMoved && existsSync(previousPath)) {
-            safeUnlink(targetPath)
-            try { renameSync(previousPath, targetPath) } catch { /* preserve original error */ }
-        }
-        throw err
-    }
-
-    return { targetPath, previousPath: previousMoved ? previousPath : undefined }
-}
-
-function commitReplacement(replacement: FileReplacement): void {
-    if (replacement.previousPath) safeUnlink(replacement.previousPath)
-}
-
-function rollbackReplacement(replacement: FileReplacement): void {
-    safeUnlink(replacement.targetPath)
-    if (replacement.previousPath && existsSync(replacement.previousPath)) {
-        try { renameSync(replacement.previousPath, replacement.targetPath) } catch { /* report through caller */ }
-    }
-}
-
-function writeVersionRecord(gameDir: string, record: VersionRecord): void {
-    const modsDir = join(gameDir, 'Mods')
-    if (!existsSync(modsDir)) mkdirSync(modsDir, { recursive: true })
-    const versionPath = join(modsDir, VERSION_FILE)
-    const tempPath = `${versionPath}.${uniqueStamp()}.tmp`
-    writeFileSync(tempPath, JSON.stringify(record, null, 2), 'utf-8')
-    try {
-        const replacement = moveFileAtomically(tempPath, versionPath)
-        commitReplacement(replacement)
-    } catch (err) {
-        safeUnlink(tempPath)
-        throw err
-    }
+async function latestPmod(): Promise<PmodUpdateInfo> {
+    const response = await getJson<CheckUpdateResponse>(`${UPDATE_SERVER}/api/check-update`, 8000)
+    if (!response.pmod) throw new Error('更新响应缺少 pmod 字段')
+    validateUpdateInfo(response.pmod)
+    return response.pmod
 }
 
 export async function checkModUpdate(gameDir?: string): Promise<{
@@ -175,149 +133,147 @@ export async function checkModUpdate(gameDir?: string): Promise<{
     sha256: string
     localVersion: string
 }> {
-    const response = await getJson<CheckUpdateResponse>(`${UPDATE_SERVER}/api/check-update`, 8000)
-    const { mod } = response
-    const remoteVersion = mod.version
-    const downloadUrl = mod.download_url
-    const sha256 = mod.sha256
-
-    if (!gameDir) {
-        return { hasUpdate: false, latestVersion: remoteVersion, downloadUrl, sha256, localVersion: '0.0.0' }
+    const remote = await latestPmod()
+    if (gameDir) assertSupportedGameVersion(gameDir, remote.supported_game_versions)
+    const installedPath = getInstalledPmodPath()
+    if (!existsSync(installedPath)) {
+        return {
+            hasUpdate: true,
+            latestVersion: remote.version,
+            downloadUrl: remote.download_url,
+            sha256: remote.sha256,
+            localVersion: 'not-installed'
+        }
     }
-
-    const pckPath = join(gameDir, 'Mods', 'WsCheat.pck')
-    if (!existsSync(pckPath)) {
-        return { hasUpdate: true, latestVersion: remoteVersion, downloadUrl, sha256, localVersion: 'not-installed' }
+    try {
+        const local = await validatePmod(installedPath)
+        return {
+            hasUpdate: local.manifest.version !== remote.version || local.sha256 !== remote.sha256.toUpperCase(),
+            latestVersion: remote.version,
+            downloadUrl: remote.download_url,
+            sha256: remote.sha256,
+            localVersion: local.manifest.version
+        }
+    } catch {
+        return {
+            hasUpdate: true,
+            latestVersion: remote.version,
+            downloadUrl: remote.download_url,
+            sha256: remote.sha256,
+            localVersion: 'invalid'
+        }
     }
-
-    const localRecord = readVersionRecord(gameDir)
-    const hasUpdate = localRecord.modVersion !== remoteVersion
-    return { hasUpdate, latestVersion: remoteVersion, downloadUrl, sha256, localVersion: localRecord.modVersion }
-}
-
-function sha256FileSync(filePath: string): string {
-    return createHash('sha256').update(readFileSync(filePath)).digest('hex').toUpperCase()
 }
 
 export async function downloadMod(
     gameDir: string,
-    downloadUrl: string,
-    mainWindow: BrowserWindow,
-    expectedSha256?: string
+    mainWindow: BrowserWindow
 ): Promise<{ success: boolean; message: string }> {
-
-    if (!existsSync(gameDir)) {
-        return { success: false, message: `game dir not found: ${gameDir}` }
+    try {
+        await assertGameClosed(gameDir)
+    } catch (error) {
+        return { success: false, message: error instanceof Error ? error.message : String(error) }
     }
+    let remote: PmodUpdateInfo
+    try {
+        remote = await latestPmod()
+        assertSupportedGameVersion(gameDir, remote.supported_game_versions)
+    } catch (error) {
+        return { success: false, message: error instanceof Error ? error.message : String(error) }
+    }
+    const downloadUrl = remote.download_url
+    const expectedSha256 = remote.sha256
+    mkdirSync(getGodotModsDir(), { recursive: true })
+    const tempPath = join(getGodotModsDir(), `WsCheat.${process.pid}.${Date.now()}.pmod.part`)
 
-    const modsDir = join(gameDir, 'Mods')
-    if (!existsSync(modsDir)) mkdirSync(modsDir, { recursive: true })
-
-    const tempPath = join(modsDir, `WsCheat_${Date.now()}.pck.tmp`)
-    const targetPath = join(modsDir, 'WsCheat.pck')
-
-    return new Promise((resolve) => {
+    return new Promise(resolve => {
         const request = net.request({ method: 'GET', url: downloadUrl })
         request.on('redirect', () => request.followRedirect())
         let finished = false
-        let timeout: NodeJS.Timeout | null = null
         let writer: ReturnType<typeof createWriteStream> | null = null
+        let timeout: NodeJS.Timeout | null = null
 
-        const clearDownloadTimeout = (): void => {
-            if (timeout) {
-                clearTimeout(timeout)
-                timeout = null
-            }
+        const cleanup = (): void => {
+            if (timeout) clearTimeout(timeout)
+            timeout = null
         }
-
         const finish = (result: { success: boolean; message: string }): void => {
             if (finished) return
             finished = true
-            clearDownloadTimeout()
+            cleanup()
             resolve(result)
         }
-
         const fail = (message: string): void => {
             if (finished) return
-            finished = true
-            clearDownloadTimeout()
             writer?.destroy()
             try { unlinkSync(tempPath) } catch { /* ignore */ }
-            resolve({ success: false, message })
+            finish({ success: false, message })
         }
-
-        const armDownloadTimeout = (): void => {
-            clearDownloadTimeout()
+        const armTimeout = (): void => {
+            cleanup()
             timeout = setTimeout(() => {
                 request.abort()
-                fail(`request failed: timeout after 60000ms`)
-            }, 60000)
+                fail('pmod 下载超时')
+            }, 60_000)
         }
 
-        armDownloadTimeout()
-        request.on('response', (response) => {
+        armTimeout()
+        request.on('response', response => {
+            const flowResponse = response as typeof response & { pause(): void; resume(): void }
             const statusCode = response.statusCode ?? 0
             if (statusCode < 200 || statusCode >= 300) {
-                const chunks: Buffer[] = []
-                response.on('data', (chunk: Buffer) => {
-                    if (!finished) chunks.push(Buffer.from(chunk))
-                })
-                response.on('end', () => {
-                    if (finished) return
-                    const body = Buffer.concat(chunks).toString('utf-8').slice(0, 200)
-                    fail(`request failed: HTTP ${statusCode}${body ? ` ${body}` : ''}`)
-                })
-                response.on('error', (err: Error) => fail(`download error: ${err.message}`))
+                fail(`pmod 下载失败: HTTP ${statusCode}`)
                 return
             }
-
-            const totalStr = getHeader(response.headers as ResponseHeaders, 'content-length')
-            const total = totalStr ? parseInt(totalStr, 10) : 0
+            const totalText = getHeader(response.headers as ResponseHeaders, 'content-length')
+            const total = totalText ? Number.parseInt(totalText, 10) : 0
+            if ((totalText && (!Number.isFinite(total) || total < 0)) || total > MAX_PMOD_BYTES) {
+                request.abort()
+                fail('pmod 下载大小无效或超过 512 MiB 限制')
+                return
+            }
             let downloaded = 0
             writer = createWriteStream(tempPath)
-
             response.on('data', (chunk: Buffer) => {
                 if (finished) return
-                armDownloadTimeout()
+                armTimeout()
                 downloaded += chunk.length
-                writer?.write(chunk)
-                const percent = total > 0 ? Math.round((downloaded / total) * 100) : 0
+                if (downloaded > MAX_PMOD_BYTES) {
+                    request.abort()
+                    fail('pmod 下载数据超过 512 MiB 限制')
+                    return
+                }
+                if (writer && !writer.write(chunk)) {
+                    flowResponse.pause()
+                    writer.once('drain', () => flowResponse.resume())
+                }
                 if (!mainWindow.isDestroyed()) {
-                    mainWindow.webContents.send('mod:downloadProgress', { percent, transferred: downloaded, total })
+                    mainWindow.webContents.send('mod:downloadProgress', {
+                        percent: total > 0 ? Math.round(downloaded / total * 100) : 0,
+                        transferred: downloaded,
+                        total
+                    })
                 }
             })
-
-            response.on('end', () => {
-                if (finished) return
-                writer?.end()
-            })
-
-            response.on('error', (err: Error) => fail(`download error: ${err.message}`))
-
+            response.on('end', () => writer?.end())
+            response.on('error', error => fail(`pmod 下载失败: ${error.message}`))
+            writer.on('error', error => fail(`pmod 写入失败: ${error.message}`))
             writer.on('finish', async () => {
                 if (finished) return
-                clearDownloadTimeout()
-                let replacement: FileReplacement | null = null
+                cleanup()
                 try {
-                    if (expectedSha256) {
-                        const actualSha256 = sha256FileSync(tempPath)
-                        if (actualSha256 !== expectedSha256.trim().toUpperCase()) {
-                            try { unlinkSync(tempPath) } catch { /* ignore */ }
-                            finish({
-                                success: false,
-                                message: `Mod SHA256 校验失败，期望 ${expectedSha256}，实际 ${actualSha256}`
-                            })
-                            return
-                        }
+                    const candidate = await validatePmod(tempPath, expectedSha256)
+                    if (candidate.manifest.version !== remote.version
+                        || candidate.manifest.runtimeApiVersion !== remote.runtime_api_version) {
+                        throw new Error('pmod 包内版本或运行时 API 与更新元数据不一致')
                     }
-
-                    const installedVersion = getHeader(response.headers as ResponseHeaders, 'x-mod-version')
-                        ?? new URL(downloadUrl).searchParams.get('v')
-                        ?? 'unknown'
-                    replacement = moveFileAtomically(tempPath, targetPath)
-                    writeVersionRecord(gameDir, { modVersion: installedVersion })
-                    commitReplacement(replacement)
-
+                    const packageVersions = [...candidate.manifest.supportedGameVersions].sort()
+                    const remoteVersions = [...remote.supported_game_versions].sort()
+                    if (JSON.stringify(packageVersions) !== JSON.stringify(remoteVersions)) {
+                        throw new Error('pmod 包内兼容版本与更新元数据不一致')
+                    }
+                    const installed = await installValidatedPmod(tempPath, candidate.sha256)
+                    try { unlinkSync(tempPath) } catch { /* ignore */ }
                     if (!mainWindow.isDestroyed()) {
                         mainWindow.webContents.send('mod:downloadProgress', {
                             percent: 100,
@@ -325,23 +281,16 @@ export async function downloadMod(
                             total: total || downloaded
                         })
                     }
-                    finish({ success: true, message: `Mod v${installedVersion} installed` })
-                } catch (err) {
-                    if (replacement) rollbackReplacement(replacement)
-                    safeUnlink(tempPath)
-                    const msg = err instanceof Error ? err.message : String(err)
-                    finish({ success: false, message: `replace failed: ${msg}` })
+                    finish({
+                        success: true,
+                        message: `WsCheat pmod v${installed.manifest.version} 已安装并启用；下次冷启动游戏时加载`
+                    })
+                } catch (error) {
+                    fail(error instanceof Error ? error.message : String(error))
                 }
             })
-
-            writer.on('error', (err: Error) => {
-                fail(`write error: ${err.message}`)
-            })
-
         })
-        request.on('error', (err: Error) => {
-            fail(`request failed: ${err.message}`)
-        })
+        request.on('error', error => fail(`pmod 下载失败: ${error.message}`))
         request.end()
     })
 }

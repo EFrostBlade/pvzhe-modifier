@@ -78,15 +78,6 @@ public class OverlayNativeBridge {
     }
 
     @JavascriptInterface
-    public String getLanScanTargets() {
-        try {
-            return LanScanJson.serialize(LanScanDiscovery.collect()).toString();
-        } catch (JSONException err) {
-            return "{\"networks\":[],\"hosts\":[]}";
-        }
-    }
-
-    @JavascriptInterface
     public void copyText(String text) {
         mainHandler.post(() -> service.copyTextFromWeb(text));
     }

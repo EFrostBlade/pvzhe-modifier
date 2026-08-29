@@ -16,7 +16,6 @@ import OverlayWorkspaceHome from './OverlayWorkspaceHome.vue'
 import OverlayWorkspaceShell from './OverlayWorkspaceShell.vue'
 import { readNativeWindowState, type OverlaySize, type OverlayWindowState } from './overlayNative'
 import { clampPlacementCoordinate } from './placementCoordinates'
-import { discoverLanWsEndpoint, listLanScanHosts, normalizeLanScanTargets } from './lanDiscovery'
 import { useMobileCardCatalog } from './useMobileCardCatalog'
 import { useOverlayNavigation, WORKSPACE_ROUTES, type WorkspaceRouteId } from './useOverlayNavigation'
 import {
@@ -97,7 +96,7 @@ const notificationQuickActionIds = new Set([
   'clear_craters'
 ])
 
-const { status, isConnected, targetUrl, connect, disconnect, sendJSON, setTargetUrl, onMessage } = useWebSocket()
+const { status, isConnected, targetUrl, connect, disconnect, sendJSON, onMessage } = useWebSocket()
 const {
   gameStatus,
   plants,
@@ -140,12 +139,6 @@ const plantY = ref(2)
 const zombieLine = ref(3)
 const overlaySize = ref<OverlaySize>('normal')
 const overlayOpacity = ref(0.92)
-const targetUrlDraft = ref(targetUrl.value)
-const targetUrlError = ref('')
-const isScanningLan = ref(false)
-const lanScanMessage = ref('')
-const lanScanCount = ref(0)
-const lanScanTotal = ref(0)
 const autoCollapse = ref(localStorage.getItem('pvzhe.overlay.autoCollapse') === 'true')
 const resourceForm = reactive({ sunAdd: 500, sunSet: 9999, coinAdd: 5000, crystalAdd: 10, crystalSet: 100 })
 const resourcePresetDraft = reactive<{ command: ResourcePresetCommand; value: number }>({
@@ -183,7 +176,6 @@ let holdActionTimer: ReturnType<typeof setTimeout> | null = null
 let slotProbeTimer: ReturnType<typeof setTimeout> | null = null
 let slotProbeDebounce: ReturnType<typeof setTimeout> | null = null
 let slotProbeInFlight: SlotProbeTarget | null = null
-let lanScanController: AbortController | null = null
 let notificationQuickActionSequence = 0
 
 const tabs: Array<{ id: OverlayTab; label: string }> = [
@@ -433,8 +425,6 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  lanScanController?.abort()
-  lanScanController = null
   cleanup()
   clearReconnectTimer()
   clearAllPending()
@@ -484,88 +474,9 @@ function run(id: string, payload: Record<string, unknown>) {
   return true
 }
 
-function applyOverlayTarget(): boolean {
-  const ok = setTargetUrl(targetUrlDraft.value)
-  if (!ok) {
-    targetUrlError.value = '地址格式无效，仅支持 ws:// 或 wss://'
-    return false
-  }
-  targetUrlDraft.value = targetUrl.value
-  targetUrlError.value = ''
-  return true
-}
-
-function connectOverlayTarget() {
-  if (!applyOverlayTarget()) return
+function connectLocalOverlayTarget() {
   if (isConnected.value || status.value === 'connecting') disconnect()
   connect()
-}
-
-function connectLocalOverlayTarget() {
-  targetUrlDraft.value = 'ws://127.0.0.1:19826'
-  connectOverlayTarget()
-}
-
-async function scanOverlayLanAndConnect() {
-  if (isScanningLan.value || status.value === 'connecting' || isConnected.value) return
-
-  const controller = new AbortController()
-  lanScanController?.abort()
-  lanScanController = controller
-  isScanningLan.value = true
-  lanScanMessage.value = '正在获取局域网网段…'
-  lanScanCount.value = 0
-  lanScanTotal.value = 0
-
-  try {
-    const raw = window.OverlayWsCheat?.getLanScanTargets()
-    if (!raw) throw new Error('悬浮窗原生扫描接口不可用')
-    const targets = normalizeLanScanTargets(JSON.parse(raw))
-    const hosts = listLanScanHosts(targets)
-    lanScanTotal.value = hosts.length
-    if (hosts.length === 0) {
-      lanScanMessage.value = '未发现可扫描的局域网 IPv4 网段'
-      return
-    }
-
-    const networkText = targets.networks
-      .map(network => isRecord(network) ? `${String(network.address || '')}/${String(network.scanPrefix || '')}` : '')
-      .filter(Boolean)
-      .join(', ')
-    lanScanMessage.value = `正在扫描 ${networkText || '局域网'} 的 19826 端口…`
-    const found = await discoverLanWsEndpoint(targets, {
-      signal: controller.signal,
-      onProgress: progress => {
-        lanScanCount.value = progress.scanned
-      }
-    })
-    if (controller.signal.aborted) return
-    if (!found) {
-      lanScanMessage.value = `扫描完成，未发现 WsCheat 服务（${lanScanCount.value}/${lanScanTotal.value}）`
-      return
-    }
-
-    targetUrlDraft.value = `ws://${found}:19826/`
-    if (applyOverlayTarget()) {
-      lanScanMessage.value = `已发现 WsCheat: ${targetUrl.value}，正在连接…`
-      connect()
-    }
-  } catch (err) {
-    if (!controller.signal.aborted) lanScanMessage.value = `扫描失败: ${messageOf(err)}`
-  } finally {
-    if (lanScanController === controller) {
-      lanScanController = null
-      isScanningLan.value = false
-    }
-  }
-}
-
-function cancelOverlayLanScan() {
-  if (!isScanningLan.value) return
-  lanScanController?.abort()
-  lanScanController = null
-  isScanningLan.value = false
-  lanScanMessage.value = '已取消局域网扫描'
 }
 
 function applySavedConfigCommands(automatic = false) {
@@ -836,10 +747,6 @@ function onSharedStorageChanged(event: StorageEvent) {
   if (event.key === RESOURCE_PRESETS_STORAGE_KEY) {
     resourcePresets.value = loadResourcePresets()
     ensureNotificationQuickActionIsAvailable()
-  }
-  if (event.key === 'pvzhe.wsUrl' && status.value !== 'connecting' && !isConnected.value && event.newValue) {
-    setTargetUrl(event.newValue)
-    targetUrlDraft.value = targetUrl.value
   }
   cardCatalog.handleStorageEvent(event)
 }
@@ -1540,29 +1447,12 @@ function isTextInput(target: EventTarget | null): boolean {
     <div v-else-if="workspaceRouteId === 'settings'" class="workspace-page">
       <section class="workspace-band">
         <h2>WS 连接目标</h2>
-        <div class="workspace-command-row">
-          <input
-            v-model="targetUrlDraft"
-            type="text"
-            inputmode="url"
-            autocomplete="off"
-            class="workspace-input min-w-0 flex-1 font-mono"
-            placeholder="ws://127.0.0.1:19826 或 手机IP:19826"
-            @keydown.enter.prevent="connectOverlayTarget"
-          />
-          <button class="overlay-action blue" :disabled="isScanningLan" @click="connectOverlayTarget">应用并连接</button>
-          <button class="overlay-action slate" :disabled="isScanningLan" @click="connectLocalOverlayTarget">本机</button>
-        </div>
+        <p class="break-all font-mono text-xs text-slate-300">{{ targetUrl }}</p>
         <div class="mt-2 grid grid-cols-2 gap-2">
-          <button class="overlay-action green" :disabled="isScanningLan || status === 'connecting' || isConnected" @click="scanOverlayLanAndConnect">{{ isScanningLan ? '扫描中…' : '扫描局域网' }}</button>
-          <button v-if="isScanningLan" class="overlay-action amber" @click="cancelOverlayLanScan">取消扫描</button>
-          <button v-else class="overlay-action slate" :disabled="!isConnected && status !== 'connecting'" @click="reconnect">{{ status === 'connecting' ? '取消连接' : '刷新连接' }}</button>
+          <button class="overlay-action blue" @click="connectLocalOverlayTarget">{{ isConnected || status === 'connecting' ? '重新连接' : '连接本机' }}</button>
+          <button class="overlay-action slate" :disabled="!isConnected && status !== 'connecting'" @click="reconnect">{{ status === 'connecting' ? '取消连接' : '刷新连接' }}</button>
         </div>
-        <p v-if="targetUrlError" class="mt-1 text-[10px] text-red-300">{{ targetUrlError }}</p>
-        <p v-else-if="lanScanMessage" class="mt-1 text-[10px] text-emerald-300">
-          {{ lanScanMessage }}
-          <span v-if="isScanningLan && lanScanTotal > 0" class="font-mono text-emerald-400">{{ lanScanCount }}/{{ lanScanTotal }}</span>
-        </p>
+        <p class="mt-1 text-[10px] text-slate-400">仅支持本机 loopback 连接。</p>
       </section>
       <section class="workspace-band">
         <h2>紧凑窗口尺寸</h2>

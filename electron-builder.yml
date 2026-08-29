@@ -12,13 +12,12 @@ files:
   - out/**/*
   - "!out/renderer/assets/*.map"
 
-# The self-contained DLL patcher is bundled so users do not need a .NET runtime.
+# Bundle the same native pmod used by PC and Android.
 extraResources:
-  - from: .cache/dll-patcher
-    to: dll-patcher
+  - from: .cache/pmod
+    to: pmod
     filter:
-      - WsCheat.DllPatcher.exe
-      - WsCheat.RuntimeReference.dll
+      - WsCheat.pmod
 
 # Windows 平台配置
 win:

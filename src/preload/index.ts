@@ -15,55 +15,6 @@ export interface ModDownloadProgress {
     total: number
 }
 
-export interface DllPatchProgress {
-    phase: string
-    percent?: number
-    message: string
-}
-
-export type DllPatchStatus =
-    | 'ready'
-    | 'needs_patch'
-    | 'repairable'
-    | 'unsupported'
-    | 'missing'
-    | 'error'
-
-export interface DllPatchProbeResult {
-    status: DllPatchStatus
-    message: string
-    canPatch: boolean
-    canRestore: boolean
-    gameDir: string
-    dllPath?: string
-    modPath?: string
-    payloadPath?: string
-    currentHash?: string
-    targetHash?: string
-    patchedHash?: string
-    patchVersion?: string
-    gameVersion?: string
-    modVersion?: string
-    backupPath?: string
-    toolAvailable?: boolean
-    payloadReady?: boolean
-    modReady?: boolean
-}
-
-export interface DllPatchEnsureResult {
-    success: boolean
-    status: DllPatchStatus
-    message: string
-    patched: boolean
-    payloadInstalled: boolean
-    modInstalled: boolean
-    dllPath?: string
-    modPath?: string
-    payloadPath?: string
-    backupPath?: string
-    currentHash?: string
-}
-
 export type UpdaterEvent =
     | { event: 'checking' }
     | { event: 'available'; version: string; releaseDate: string }
@@ -75,20 +26,6 @@ export type UpdaterEvent =
 export interface IpcResult {
     success: boolean
     message: string
-}
-
-export interface LanScanNetwork {
-    name: string
-    address: string
-    netmask: string
-    prefixLength: number
-    scanPrefix: number
-    hosts: string[]
-}
-
-export interface LanScanTargets {
-    networks: LanScanNetwork[]
-    hosts: string[]
 }
 
 // ─── 暴露给渲染进程的 API 对象 ─────────────────────────────────────────────────
@@ -120,16 +57,9 @@ const api = {
         return ipcRenderer.invoke('game:openSaveDir')
     },
 
-    /**
-     * 获取可扫描的局域网 IPv4 主机列表，用于探测 ws://IP:19826。
-     */
-    getLanScanTargets: (): Promise<LanScanTargets> => {
-        return ipcRenderer.invoke('lan:getScanTargets')
-    },
-
     // ── Mod 管理 ──────────────────────────────────────────────────────────────
     /**
-     * 将内置 WsCheat.pck 安装到游戏目录的 Mods/ 文件夹
+     * 将内置 WsCheat.pmod 安装到 Godot user://Mods 并启用
      * @param gameDir 游戏安装目录绝对路径
      */
     installMod: (gameDir: string): Promise<IpcResult> => {
@@ -153,32 +83,9 @@ const api = {
     /**
      * 下载并安装新版 Mod（期间会触发 onModDownloadProgress 回调）
      * @param gameDir 游戏安装目录
-     * @param downloadUrl 下载地址
      */
-    downloadMod: (gameDir: string, downloadUrl: string, expectedSha256?: string): Promise<IpcResult> => {
-        return ipcRenderer.invoke('mod:download', gameDir, downloadUrl, expectedSha256)
-    },
-
-    // ── PC C# DLL patch ────────────────────────────────────────────────────────
-    /**
-     * 检查游戏逻辑 DLL 是否已安装 patch
-     */
-    probeDllPatch: (gameDir: string): Promise<DllPatchProbeResult> => {
-        return ipcRenderer.invoke('dllPatch:probe', gameDir)
-    },
-
-    /**
-     * 启动前确保 DLL patch、payload 和 WsCheat.pck 已安装
-     */
-    ensureDllPatch: (gameDir: string): Promise<DllPatchEnsureResult> => {
-        return ipcRenderer.invoke('dllPatch:ensure', gameDir)
-    },
-
-    /**
-     * 恢复最近一次 DLL patch 前的原始逻辑 DLL
-     */
-    restoreDllPatch: (gameDir: string): Promise<IpcResult> => {
-        return ipcRenderer.invoke('dllPatch:restore', gameDir)
+    downloadMod: (gameDir: string): Promise<IpcResult> => {
+        return ipcRenderer.invoke('mod:download', gameDir)
     },
 
     // ── 应用信息与自更新 ──────────────────────────────────────────────────────
@@ -218,19 +125,6 @@ const api = {
         // 返回清理函数
         return () => {
             ipcRenderer.removeListener('mod:downloadProgress', listener)
-        }
-    },
-
-    /**
-     * 监听 DLL patch 下载/替换进度
-     */
-    onDllPatchProgress: (callback: (data: DllPatchProgress) => void): (() => void) => {
-        const listener = (_event: Electron.IpcRendererEvent, data: DllPatchProgress) => {
-            callback(data)
-        }
-        ipcRenderer.on('dllPatch:progress', listener)
-        return () => {
-            ipcRenderer.removeListener('dllPatch:progress', listener)
         }
     },
 

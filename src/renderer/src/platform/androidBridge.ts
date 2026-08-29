@@ -2,12 +2,12 @@ import type {
   ApkInstallPermissionStatus,
   AppInfo,
   GamePackageInfo,
-  LanScanTargets,
   LocalModSourceStatus,
   ModBackupStatus,
   ModDownloadResumeStatus,
   ModExportStatus,
   ModInstallProgress,
+  ModCompatibility,
   ModStatus,
   NativeResult,
   NotificationPermissionStatus,
@@ -118,7 +118,12 @@ export const androidBridge: PlatformBridge = {
   getModBackupStatus: () => invokeAndroid<ModBackupStatus>('getModBackupStatus'),
   getModDownloadResumeStatus: () => invokeAndroid<ModDownloadResumeStatus>('getModDownloadResumeStatus'),
   getModExportStatus: () => invokeAndroid<ModExportStatus>('getModExportStatus'),
-  installOrUpdateMod: onProgress => invokeAndroid<NativeResult>('installOrUpdateMod', {}, onProgress),
+  checkModCompatibility: source => invokeAndroid<ModCompatibility>('checkModCompatibility', { source }),
+  installOrUpdateMod: (onProgress, compatibilityOverride = {}) => invokeAndroid<NativeResult>(
+    'installOrUpdateMod',
+    { ...compatibilityOverride },
+    onProgress
+  ),
   cancelModInstall: () => {
     const native = window.AndroidWsCheat
     if (!native?.cancelModInstall) return Promise.resolve(false)
@@ -130,7 +135,11 @@ export const androidBridge: PlatformBridge = {
   },
   getLocalModSource: () => invokeAndroid<LocalModSourceStatus>('getLocalModSource'),
   openLocalModFilePicker: () => invokeAndroid<void>('openLocalModFilePicker'),
-  installLocalMod: onProgress => invokeAndroid<NativeResult>('installLocalMod', {}, onProgress),
+  installLocalMod: (onProgress, compatibilityOverride = {}) => invokeAndroid<NativeResult>(
+    'installLocalMod',
+    { ...compatibilityOverride },
+    onProgress
+  ),
   restoreModBackup: () => invokeAndroid<NativeResult>('restoreModBackup'),
   openModExportFilePicker: () => invokeAndroid<void>('openModExportFilePicker'),
   checkStoragePermission: () => invokeAndroid<StoragePermissionStatus>('checkStoragePermission'),
@@ -150,6 +159,5 @@ export const androidBridge: PlatformBridge = {
   launchGame: () => invokeAndroid<NativeResult>('launchGame'),
   copyText: text => invokeAndroid<void>('copyText', { text }),
   shareText: text => invokeAndroid<void>('shareText', { text }),
-  listGamePackages: () => invokeAndroid<GamePackageInfo[]>('listGamePackages'),
-  getLanScanTargets: () => invokeAndroid<LanScanTargets>('getLanScanTargets')
+  listGamePackages: () => invokeAndroid<GamePackageInfo[]>('listGamePackages')
 }

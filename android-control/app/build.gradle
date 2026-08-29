@@ -5,7 +5,7 @@ plugins {
 def androidVersionCodeText = providers
         .environmentVariable("PVZHE_ANDROID_VERSION_CODE")
         .orElse(providers.gradleProperty("wsCheatAndroidVersionCode"))
-        .orElse("3")
+        .orElse("4")
         .get()
 if (!(androidVersionCodeText ==~ /[1-9][0-9]*/)) {
     throw new GradleException("Android versionCode 必须是正整数: ${androidVersionCodeText}")
@@ -18,7 +18,7 @@ if (androidVersionCode > 2100000000) {
 def androidVersionName = providers
         .environmentVariable("PVZHE_ANDROID_VERSION_NAME")
         .orElse(providers.gradleProperty("wsCheatAndroidVersionName"))
-        .orElse("0.1.2")
+        .orElse("0.2.0")
         .get()
         .trim()
 if (androidVersionName.isEmpty() || androidVersionName.length() > 64 || androidVersionName.find(/[\u0000-\u001F\u007F]/)) {
@@ -78,4 +78,5 @@ dependencies {
     implementation "androidx.documentfile:documentfile:1.0.1"
     implementation "androidx.webkit:webkit:1.12.1"
     testImplementation "junit:junit:4.13.2"
+    testImplementation "org.json:json:20240303"
 }

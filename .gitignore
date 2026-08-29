@@ -47,6 +47,7 @@ android-control/local.properties
 android-control/.gradle/
 android-control/**/build/
 android-control/app/src/main/assets/web/
+android-control/app/src/main/assets/bundled/
 android-control/*.png
 
 # Python 服务端缓存与虚拟环境

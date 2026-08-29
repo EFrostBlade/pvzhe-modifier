@@ -34,7 +34,6 @@ import {
   type RecentCard
 } from './mobilePreferences'
 import { useMobileCardCatalog } from './useMobileCardCatalog'
-import { discoverLanWsEndpoint, listLanScanHosts, normalizeLanScanTargets } from './lanDiscovery'
 import OverlayCardPicker from './OverlayCardPicker.vue'
 import { clampPlacementCoordinate } from './placementCoordinates'
 import {
@@ -76,7 +75,6 @@ const {
   connect,
   disconnect,
   sendJSON,
-  setTargetUrl,
   onMessage,
   clearLogs
 } = useWebSocket()
@@ -106,7 +104,7 @@ const overlaySettings = ref<OverlaySettings>({ size: 'normal', opacity: 0.92 })
 const modStatus = ref<ModStatus>({
   installed: false,
   active: false,
-  path: '/sdcard/PVZHybridR/Mods/WsCheat.pck',
+  path: '游戏 user://Mods（由游戏导入）',
   needsUpdate: false,
   message: '正在检查...'
 })
@@ -114,7 +112,7 @@ const localModSource = ref<LocalModSourceStatus>({
   selected: false,
   displayName: '',
   size: 0,
-  message: '未选择本地 PCK'
+  message: '未选择本地 pmod'
 })
 const modBackup = ref<ModBackupStatus>({
   available: false,
@@ -137,12 +135,6 @@ const installOperation = ref<'mod' | 'local_mod' | 'app' | null>(null)
 const awaitingApkInstallPermission = ref(false)
 const nativeMessage = ref('')
 const nativeMessageType = ref<'ok' | 'error' | 'info'>('info')
-const targetUrlDraft = ref(targetUrl.value)
-const targetUrlError = ref('')
-const isScanningLan = ref(false)
-const lanScanMessage = ref('')
-const lanScanCount = ref(0)
-const lanScanTotal = ref(0)
 const lastSyncAt = ref('')
 const activeProbePending = ref(false)
 const activeProbeMessage = ref('尚未探测')
@@ -177,9 +169,7 @@ let slotProbeTimer: ReturnType<typeof setTimeout> | null = null
 let slotProbeDebounce: ReturnType<typeof setTimeout> | null = null
 let slotProbeInFlight: SlotProbeTarget | null = null
 let slotProbeResolvedTarget: SlotProbeTarget | null = null
-let lanScanGeneration = 0
 let modExportPollTimer: ReturnType<typeof setTimeout> | null = null
-let lanScanController: AbortController | null = null
 
 const resources = reactive({
   sun: '9999',
@@ -285,11 +275,8 @@ const connectionHint = computed(() => {
 
 const mainActionLabel = computed(() => {
   if (nativeBusy.value) return '处理中...'
-  if (modExport.value.state === 'selecting') return '选择备份位置...'
-  if (modExport.value.state === 'exporting') return '正在导出 PCK...'
-  if (!storage.value.granted) return '选择 Mod 目录'
-  if (!modStatus.value.installed) return modDownloadResume.value.available ? '继续下载 Mod' : '安装 Mod'
-  if (modStatus.value.needsUpdate) return modDownloadResume.value.available ? '继续更新 Mod' : '更新 Mod'
+  if (!modStatus.value.installed) return modDownloadResume.value.available ? '继续下载并交付' : '安装并启动游戏'
+  if (modStatus.value.needsUpdate) return modDownloadResume.value.available ? '继续更新并交付' : '更新并启动游戏'
   if (status.value === 'connecting') return '等待连接'
   if (!isConnected.value) return '启动并连接'
   if (activeProbePending.value) return '探测中...'
@@ -346,16 +333,10 @@ const installProgressDetail = computed(() => {
 
 const statusCards = computed(() => [
   {
-    label: '文件状态',
-    value: !storage.value.granted
-      ? '未授权'
-      : modStatus.value.integrity === 'invalid' || modStatus.value.integrity === 'unreadable'
-        ? 'PCK 异常'
-      : modStatus.value.installed
-        ? (modStatus.value.needsUpdate ? '可更新' : '已安装')
-        : storage.value.mode === 'saf'
-          ? '目录已授权'
-      : '未安装',
+    label: 'Mod 交付',
+    value: modStatus.value.installed
+      ? (modStatus.value.needsUpdate ? '可更新' : '已尝试交付')
+      : '未交付',
     detail: modStatus.value.message
   },
   {
@@ -428,10 +409,6 @@ watch(selectedTab, tab => {
   if (tab === 'slots') scheduleSlotProbe()
 })
 
-watch(targetUrl, value => {
-  targetUrlDraft.value = value
-})
-
 watch([slotPanelActive, isConnected, () => gameStatus.slots.length, () => slotForm.slot, () => slotForm.name], ([active]) => {
   if (!active) {
     resetSlotProbe('打开卡槽页后探测卡槽能力')
@@ -468,7 +445,6 @@ onUnmounted(() => {
   clearActiveProbeTimer()
   clearBattleProbeTimers()
   clearSlotProbeTimers()
-  cancelLanScan(false)
   clearModExportPoll()
   clearAllPending()
   for (const timer of feedbackTimers.values()) clearTimeout(timer)
@@ -534,11 +510,6 @@ async function onVisibilityChange() {
 async function runMainAction() {
   if (modFileOperationBusy.value || status.value === 'connecting' || activeProbePending.value) return
 
-  if (!storage.value.granted) {
-    await requestModStorageDirectory()
-    return
-  }
-
   if (!modStatus.value.installed || modStatus.value.needsUpdate) {
     await installOrUpdateMod()
     return
@@ -577,10 +548,10 @@ async function requestAllFilesStoragePermission() {
 
 async function requestLocalModFile() {
   try {
-    setNativeMessage('请选择本地 WsCheat.pck', 'info')
+    setNativeMessage('请选择本地 WsCheat.pmod', 'info')
     await bridge.openLocalModFilePicker()
   } catch (err) {
-    setNativeMessage(`打开本地 PCK 选择失败: ${messageOf(err)}`, 'error')
+    setNativeMessage(`打开本地 pmod 选择失败: ${messageOf(err)}`, 'error')
   }
 }
 
@@ -631,7 +602,7 @@ async function installOrUpdateMod() {
 
 async function installLocalMod() {
   if (!localModSource.value.selected) {
-    setNativeMessage(localModSource.value.message || '请先选择本地 PCK', 'error')
+    setNativeMessage(localModSource.value.message || '请先选择本地 pmod', 'error')
     return
   }
   await runModInstall('local_mod')
@@ -671,20 +642,37 @@ async function restoreModBackup() {
 
 async function runModInstall(origin: 'mod' | 'local_mod') {
   nativeBusy.value = true
-  installOperation.value = origin
-  installProgress.value = {
-    stage: 'preparing',
-    completedBytes: 0,
-    totalBytes: -1,
-    message: origin === 'local_mod' ? '正在准备安装本地 PCK' : '正在准备安装 Mod'
-  }
-  setNativeMessage(origin === 'local_mod' ? '正在安装本地 PCK...' : '正在安装 Mod...', 'info')
+  setNativeMessage('正在检查 pmod 与已安装游戏的兼容性...', 'info')
   try {
+    const compatibility = await bridge.checkModCompatibility(origin)
+    const confirmation = compatibility.compatible
+      ? '安装前请确认游戏已完全关闭。继续后修改器会交付 pmod 并冷启动游戏。'
+      : `${compatibility.warning || `当前 pmod 未声明支持游戏 ${compatibility.gameVersion}。`}\n\n支持版本：${compatibility.supportedGameVersions.join('、') || '未声明'}\n\n仍要继续交付并冷启动游戏吗？`
+    if (!window.confirm(confirmation)) {
+      setNativeMessage('已取消 Mod 安装', 'info')
+      return
+    }
+
+    installOperation.value = origin
+    installProgress.value = {
+      stage: 'preparing',
+      completedBytes: 0,
+      totalBytes: -1,
+      message: origin === 'local_mod' ? '正在准备本地 pmod' : '正在准备下载 pmod'
+    }
+    setNativeMessage(origin === 'local_mod' ? '正在交付本地 pmod...' : '正在下载并交付 pmod...', 'info')
     const install = origin === 'local_mod' ? bridge.installLocalMod : bridge.installOrUpdateMod
-    const result = await install(progress => {
-      installProgress.value = progress
-      setNativeMessage(progress.message, 'info')
-    })
+    const result = await install(
+      progress => {
+        installProgress.value = progress
+        setNativeMessage(progress.message, 'info')
+      },
+      {
+        allowUnsupportedGameVersion: !compatibility.compatible,
+        confirmedGameVersion: compatibility.gameVersion,
+        confirmedPackageSha256: compatibility.packageSha256
+      }
+    )
     setNativeMessage(result.message, result.success ? 'ok' : 'error')
     await refreshNativeState()
   } catch (err) {
@@ -759,86 +747,7 @@ async function startGameAndConnect() {
 
 function toggleConnection() {
   if (isConnected.value || status.value === 'connecting') disconnect()
-  else connectWithTarget()
-}
-
-function applyTargetUrl(): boolean {
-  const ok = setTargetUrl(targetUrlDraft.value)
-  if (!ok) {
-    targetUrlError.value = '地址格式无效，仅支持 ws:// 或 wss://'
-    return false
-  }
-  targetUrlDraft.value = targetUrl.value
-  targetUrlError.value = ''
-  return true
-}
-
-function connectWithTarget() {
-  if (!applyTargetUrl()) return
-  connect()
-}
-
-async function scanLanAndConnect() {
-  if (isScanningLan.value || isConnected.value || status.value === 'connecting') return
-
-  const generation = ++lanScanGeneration
-  lanScanController?.abort()
-  lanScanController = new AbortController()
-  isScanningLan.value = true
-  lanScanMessage.value = '正在获取本机局域网网段…'
-  lanScanCount.value = 0
-  lanScanTotal.value = 0
-
-  try {
-    const targets = normalizeLanScanTargets(await bridge.getLanScanTargets())
-    if (generation !== lanScanGeneration) return
-
-    const hosts = listLanScanHosts(targets)
-    lanScanTotal.value = hosts.length
-    if (hosts.length === 0) {
-      lanScanMessage.value = '未发现可扫描的局域网 IPv4 网段'
-      return
-    }
-
-    const networkText = targets.networks
-      .map(network => `${network.address}/${network.scanPrefix}`)
-      .join(', ')
-    lanScanMessage.value = `正在扫描 ${networkText || '局域网'} 的 19826 端口…`
-    const found = await discoverLanWsEndpoint(targets, {
-      signal: lanScanController.signal,
-      onProgress: progress => {
-        if (generation === lanScanGeneration) lanScanCount.value = progress.scanned
-      }
-    })
-    if (generation !== lanScanGeneration) return
-    if (!found) {
-      lanScanMessage.value = `扫描完成，未发现 WsCheat 服务（${lanScanCount.value}/${lanScanTotal.value}）`
-      return
-    }
-
-    const url = `ws://${found}:19826/`
-    targetUrlDraft.value = url
-    if (applyTargetUrl()) {
-      lanScanMessage.value = `已发现 WsCheat: ${url}，正在连接…`
-      connect()
-    }
-  } catch (err) {
-    if (generation === lanScanGeneration) {
-      lanScanMessage.value = `扫描失败: ${messageOf(err)}`
-    }
-  } finally {
-    if (generation === lanScanGeneration) isScanningLan.value = false
-    if (generation === lanScanGeneration) lanScanController = null
-  }
-}
-
-function cancelLanScan(showMessage = true) {
-  lanScanGeneration++
-  lanScanController?.abort()
-  lanScanController = null
-  const wasScanning = isScanningLan.value
-  isScanningLan.value = false
-  if (showMessage && wasScanning) lanScanMessage.value = '已取消局域网扫描'
+  else connect()
 }
 
 async function toggleOverlay() {
@@ -1718,20 +1627,21 @@ function formatBytes(value: number) {
             {{ mainActionLabel }}
           </button>
           <button
-            v-if="!storage.granted"
-            data-testid="storage-all-files"
-            type="button"
-            class="min-h-12 shrink-0 rounded-lg bg-gray-800 px-3 py-2 text-xs font-medium text-gray-200 active:bg-gray-700"
-            @click="requestAllFilesStoragePermission"
-          >所有文件</button>
-          <button
-            v-if="storage.granted && bridge.platform === 'android'"
+            v-if="bridge.platform === 'android'"
             data-testid="local-mod-select"
             type="button"
             class="min-h-12 shrink-0 rounded-lg bg-gray-800 px-3 py-2 text-xs font-medium text-gray-200 active:bg-gray-700 disabled:opacity-50"
             :disabled="modFileOperationBusy"
             @click="requestLocalModFile"
-          >本地 PCK</button>
+          >本地 pmod</button>
+          <button
+            v-if="bridge.platform === 'android' && modStatus.installed && !modStatus.active"
+            data-testid="mod-redeliver"
+            type="button"
+            class="min-h-12 shrink-0 rounded-lg bg-gray-800 px-3 py-2 text-xs font-medium text-gray-200 active:bg-gray-700 disabled:opacity-50"
+            :disabled="modFileOperationBusy"
+            @click="installOrUpdateMod"
+          >重新交付</button>
           <button
             @click="toggleConnection"
             class="min-h-12 rounded-lg px-4 py-3 text-sm font-medium text-white"
@@ -1741,7 +1651,7 @@ function formatBytes(value: number) {
           </button>
         </div>
         <div
-          v-if="storage.granted && bridge.platform === 'android' && localModSource.selected"
+          v-if="bridge.platform === 'android' && localModSource.selected"
           class="mt-2 flex items-center gap-2 border-t border-gray-800 pt-2"
         >
           <p class="min-w-0 flex-1 truncate text-xs text-gray-400" :title="localModSource.message">
@@ -1756,7 +1666,7 @@ function formatBytes(value: number) {
           >安装本地</button>
         </div>
         <div
-          v-if="storage.granted && bridge.platform === 'android' && modDownloadResume.available"
+          v-if="bridge.platform === 'android' && modDownloadResume.available"
           class="mt-2 flex items-center gap-2 border-t border-gray-800 pt-2"
         >
           <p class="min-w-0 flex-1 truncate text-xs text-cyan-300" :title="modDownloadResume.message">
@@ -1764,85 +1674,9 @@ function formatBytes(value: number) {
           </p>
           <span class="shrink-0 text-xs text-cyan-400">{{ modDownloadResume.version || '当前版本' }}</span>
         </div>
-        <div
-          v-if="storage.granted && bridge.platform === 'android' && modStatus.installed"
-          class="mt-2 flex items-center gap-2 border-t border-gray-800 pt-2"
-        >
-          <p class="min-w-0 flex-1 truncate text-xs text-gray-400" :title="modExport.message">
-            <template v-if="modExport.state === 'complete'">
-              {{ modExport.displayName }} · {{ formatBytes(modExport.size) }} · 已校验
-            </template>
-            <template v-else>{{ modExport.message }}</template>
-          </p>
-          <button
-            data-testid="mod-export"
-            type="button"
-            class="mobile-button gray shrink-0"
-            :disabled="modFileOperationBusy"
-            @click="requestModExport"
-          >{{ modExport.state === 'selecting' ? '选择中' : modExport.state === 'exporting' ? '导出中' : '导出当前 PCK' }}</button>
-        </div>
-        <div
-          v-if="storage.granted && bridge.platform === 'android' && modBackup.available"
-          class="mt-2 flex items-center gap-2 border-t border-gray-800 pt-2"
-        >
-          <p class="min-w-0 flex-1 truncate text-xs text-amber-300" :title="modBackup.message">
-            {{ modBackup.message }}
-          </p>
-          <button
-            data-testid="mod-backup-restore"
-            type="button"
-            class="mobile-button warn shrink-0"
-            :disabled="modFileOperationBusy"
-            @pointerdown.prevent="beginModBackupRestore"
-            @pointerup.prevent="cancelHeldAction"
-            @pointercancel="cancelHeldAction"
-            @pointerleave="cancelHeldAction"
-          >{{ holdingActionId === 'restore_mod_backup' ? '继续按住' : '按住恢复上一版' }}</button>
-        </div>
-        <div class="mt-3 space-y-2 rounded border border-gray-800 bg-gray-950 p-3">
-          <div class="flex items-center gap-2">
-            <label for="mobile-ws-target" class="shrink-0 text-xs text-gray-500">WS</label>
-            <input
-              id="mobile-ws-target"
-              v-model="targetUrlDraft"
-              data-testid="ws-target-input"
-              type="text"
-              inputmode="url"
-              autocomplete="off"
-              :disabled="isConnected || status === 'connecting' || isScanningLan"
-              placeholder="ws://127.0.0.1:19826"
-              class="min-w-0 flex-1 rounded border border-gray-800 bg-gray-900 px-2 py-2 font-mono text-xs text-gray-200 outline-none focus:border-blue-600 disabled:opacity-50"
-              @keydown.enter.prevent="connectWithTarget"
-            />
-            <button
-              data-testid="ws-target-apply"
-              class="mobile-button blue shrink-0"
-              :disabled="isConnected || status === 'connecting' || isScanningLan || !targetUrlDraft.trim()"
-              @click="connectWithTarget"
-            >连接地址</button>
-          </div>
-          <div class="flex items-center gap-2">
-            <p class="min-w-0 flex-1 break-all font-mono text-[11px] text-gray-500">当前：{{ targetUrl }}</p>
-            <button
-              data-testid="lan-scan"
-              class="mobile-button green shrink-0"
-              :disabled="isConnected || status === 'connecting' || isScanningLan"
-              @click="scanLanAndConnect"
-            >{{ isScanningLan ? '扫描中…' : '扫描局域网' }}</button>
-            <button
-              v-if="isScanningLan"
-              data-testid="lan-scan-cancel"
-              class="mobile-button red shrink-0"
-              @click="cancelLanScan()"
-            >取消</button>
-          </div>
-          <p v-if="targetUrlError" class="text-[11px] text-red-400">{{ targetUrlError }}</p>
-          <p v-else-if="lanScanMessage" class="text-[11px] text-emerald-300">
-            {{ lanScanMessage }}
-            <span v-if="isScanningLan && lanScanTotal > 0" class="font-mono text-emerald-400">
-              {{ lanScanCount }}/{{ lanScanTotal }}
-            </span>
+        <div class="mt-3 rounded border border-gray-800 bg-gray-950 p-3">
+          <p class="break-all text-xs text-gray-400">
+            仅本机连接：<span class="font-mono text-gray-300">{{ targetUrl }}</span>
           </p>
         </div>
         <div class="mt-3 flex items-center gap-2 rounded border border-gray-800 bg-gray-950 p-2">

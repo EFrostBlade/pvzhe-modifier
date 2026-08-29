@@ -2,37 +2,30 @@
 /**
  * 游戏启动组件
  * 功能：
- *   1. 启动前自动检查并修复 DLL patch / 安装 Mod
+ *   1. 启动前自动检查并安装原生 pmod
  *   2. 启动后 3s 延迟自动连接 WebSocket
  *   3. 多种渲染驱动启动方式 + 打开存档目录
  */
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useGameDir } from '../composables/useGameDir'
-import { useDllPatch } from '../composables/useDllPatch'
+import { useModUpdate } from '../composables/useModUpdate'
 import { useWebSocket } from '../composables/useWebSocket'
 
 const { exePath, gameDir } = useGameDir()
-const {
-  ensureDllPatch,
-  isEnsuring,
-  progressPercent,
-  progressMessage,
-  message: dllPatchMessage,
-  registerProgressListener
-} = useDllPatch()
+const { autoUpdateMod, isDownloading, downloadPercent, registerProgressListener } = useModUpdate()
 const { connect } = useWebSocket()
 
 const msg = ref('')
 const msgType = ref<'success' | 'error' | 'info'>('info')
 const isLaunching = ref(false)
-let cleanupDllPatchProgress: (() => void) | null = null
+let cleanupModProgress: (() => void) | null = null
 
 onMounted(() => {
-  cleanupDllPatchProgress = registerProgressListener()
+  cleanupModProgress = registerProgressListener()
 })
 
 onUnmounted(() => {
-  cleanupDllPatchProgress?.()
+  cleanupModProgress?.()
 })
 
 // ─── 渲染驱动选项 ─────────────────────────────────────────────────────────────
@@ -58,11 +51,11 @@ async function launch(driver: string) {
   isLaunching.value = true
   msg.value = ''
 
-  // ── 第一步：自动安装/修复 DLL patch 与 Mod ──────────────────────────────────
-  showMsg('正在检查 DLL patch 和 Mod…', 'info')
-  const dllPatch = await ensureDllPatch(gameDir.value)
-  if (!dllPatch?.success) {
-    showMsg(dllPatch?.message || dllPatchMessage.value || 'DLL patch 安装失败', 'error')
+  // ── 第一步：自动检查并安装 pmod ─────────────────────────────────────────────
+  showMsg('正在检查 WsCheat pmod…', 'info')
+  const modReady = await autoUpdateMod(gameDir.value)
+  if (!modReady) {
+    showMsg('pmod 安装失败，请在 Mod 管理中查看详情', 'error')
     isLaunching.value = false
     return
   }
@@ -108,12 +101,12 @@ async function openSaveDir() {
       <!-- 直接启动（占满行宽） -->
       <button
         @click="launch('')"
-        :disabled="!exePath || isLaunching || isEnsuring"
+        :disabled="!exePath || isLaunching || isDownloading"
         class="w-full rounded-lg py-2 px-4 text-sm font-semibold text-white transition-colors
                bg-blue-600 hover:bg-blue-500 active:bg-blue-700
                disabled:opacity-40 disabled:cursor-not-allowed"
       >
-        <span v-if="isEnsuring">正在准备 DLL patch {{ progressPercent }}%…</span>
+        <span v-if="isDownloading">正在准备 pmod {{ downloadPercent }}%…</span>
         <span v-else-if="isLaunching">启动中…</span>
         <span v-else>直接启动</span>
       </button>
@@ -124,7 +117,7 @@ async function openSaveDir() {
           v-for="drv in DRIVERS.slice(1)"
           :key="drv.driver"
           @click="launch(drv.driver)"
-          :disabled="!exePath || isLaunching || isEnsuring"
+          :disabled="!exePath || isLaunching || isDownloading"
           :class="['rounded-lg py-1.5 px-3 text-xs font-medium text-white transition-colors', drv.color,
                    'disabled:opacity-40 disabled:cursor-not-allowed']"
         >
@@ -142,15 +135,15 @@ async function openSaveDir() {
       </button>
     </div>
 
-    <!-- DLL patch 进度条 -->
-    <div v-if="isEnsuring" class="space-y-1">
+    <!-- pmod 下载进度条 -->
+    <div v-if="isDownloading" class="space-y-1">
       <div class="h-1.5 rounded-full bg-gray-700 overflow-hidden">
         <div
           class="h-full rounded-full bg-orange-500 transition-all duration-200"
-          :style="{ width: `${progressPercent}%` }"
+          :style="{ width: `${downloadPercent}%` }"
         />
       </div>
-      <p v-if="progressMessage" class="text-[11px] text-gray-400 truncate">{{ progressMessage }}</p>
+      <p class="text-[11px] text-gray-400 truncate">正在校验并安装到游戏的 user://Mods</p>
     </div>
 
     <!-- 反馈消息 -->

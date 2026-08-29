@@ -22,7 +22,6 @@ const VIEWPORTS = [
 interface FakeGameRuntimeOptions {
   holdConnection?: boolean
   savedTarget?: string
-  reachableHost?: string
 }
 
 async function installFakeGameRuntime(page: Page, options: FakeGameRuntimeOptions = {}) {
@@ -115,19 +114,6 @@ async function installFakeGameRuntime(page: Page, options: FakeGameRuntimeOption
         window.dispatchEvent(new CustomEvent('wscheat:window-mode', { detail: windowState }))
       },
       getWindowState() { return JSON.stringify(windowState) },
-      getLanScanTargets() {
-        return JSON.stringify({
-          networks: [{
-            name: 'wlan0',
-            address: '192.168.2.199',
-            netmask: '255.255.255.0',
-            prefixLength: 24,
-            scanPrefix: 30,
-            hosts: ['192.168.2.199']
-          }],
-          hosts: ['192.168.2.199']
-        })
-      },
       copyText(text: string) {
         ;((window as any).__wscheatNativeLogCalls.copy as string[]).push(text)
       },
@@ -154,7 +140,6 @@ async function installFakeGameRuntime(page: Page, options: FakeGameRuntimeOption
         ;((window as any).__wscheatSocketUrls as string[]).push(url)
         ;(window as any).__wscheatSocket = this
         Object.defineProperty(this, '__v_skip', { value: true })
-        if (runtimeOptions.reachableHost && !url.includes(runtimeOptions.reachableHost)) return
         if (runtimeOptions.holdConnection) return
         setTimeout(() => {
           this.readyState = FakeWebSocket.OPEN
@@ -352,7 +337,7 @@ async function expectNoRootOverflow(page: Page) {
   expect(overflow.width).toBe(0)
 }
 
-test('overlay keeps the saved WS target instead of forcing loopback', async ({ page }) => {
+test('overlay resets a saved remote WS target to loopback', async ({ page }) => {
   await installFakeGameRuntime(page, { savedTarget: 'ws://192.168.2.40:19826/' })
   await page.goto('/?overlay=1')
   await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
@@ -360,25 +345,9 @@ test('overlay keeps the saved WS target instead of forcing loopback', async ({ p
   const gameSocketUrls = await page.evaluate(() => (
     ((window as any).__wscheatSocketUrls as string[]).filter(url => url.includes(':19826'))
   ))
-  expect(gameSocketUrls[0]).toBe('ws://192.168.2.40:19826/')
-  expect(gameSocketUrls).not.toContain('ws://127.0.0.1:19826/')
-})
-
-test('overlay workspace discovers and connects to a LAN WsCheat endpoint', async ({ page }) => {
-  await installFakeGameRuntime(page, {
-    savedTarget: 'ws://192.168.2.250:19826/',
-    reachableHost: '192.168.2.199'
-  })
-  await page.goto('/?overlay=1')
-  await page.getByTitle('取消连接').click()
-  await page.getByTitle('工作台首页').click()
-  await page.locator('.workspace-home-item').filter({ hasText: '悬浮窗设置' }).click()
-
-  await page.getByRole('button', { name: '扫描局域网', exact: true }).click()
-  await expect(page.locator('.workspace-input').first()).toHaveValue('ws://192.168.2.199:19826/')
-  await expect(page.getByText('已发现 WsCheat: ws://192.168.2.199:19826/，正在连接…')).toBeVisible()
-  await expect(page.getByText('Mod 已生效 · 战斗中')).toBeVisible()
-  expect(await page.evaluate(() => (window as any).__wscheatSocketUrls)).toContain('ws://192.168.2.199:19826/')
+  expect(gameSocketUrls[0]).toBe('ws://127.0.0.1:19826')
+  expect(gameSocketUrls).not.toContain('ws://192.168.2.40:19826/')
+  expect(await page.evaluate(() => localStorage.getItem('pvzhe.wsUrl'))).toBe('ws://127.0.0.1:19826')
 })
 
 test('custom resource presets run from the compact overlay with their saved command', async ({ page }) => {

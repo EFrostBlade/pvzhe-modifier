@@ -30,6 +30,23 @@ export interface NativeResult {
   sha256?: string
 }
 
+export type ModInstallSource = 'mod' | 'local_mod'
+
+export interface ModCompatibility {
+  compatible: boolean
+  gameVersion: string
+  supportedGameVersions: string[]
+  source: 'remote' | 'local' | 'bundled' | 'unknown'
+  packageSha256: string
+  warning?: string
+}
+
+export interface ModInstallCompatibilityOverride {
+  allowUnsupportedGameVersion?: boolean
+  confirmedGameVersion?: string
+  confirmedPackageSha256?: string
+}
+
 export interface LocalModSourceStatus {
   selected: boolean
   displayName: string
@@ -97,20 +114,6 @@ export interface GamePackageInfo {
   installed: boolean
 }
 
-export interface LanScanNetwork {
-  name: string
-  address: string
-  netmask: string
-  prefixLength: number
-  scanPrefix: number
-  hosts: string[]
-}
-
-export interface LanScanTargets {
-  networks: LanScanNetwork[]
-  hosts: string[]
-}
-
 export interface PlatformBridge {
   platform: PlatformKind
 
@@ -120,11 +123,18 @@ export interface PlatformBridge {
   getModBackupStatus(): Promise<ModBackupStatus>
   getModDownloadResumeStatus(): Promise<ModDownloadResumeStatus>
   getModExportStatus(): Promise<ModExportStatus>
-  installOrUpdateMod(onProgress?: (progress: ModInstallProgress) => void): Promise<NativeResult>
+  checkModCompatibility(source: ModInstallSource): Promise<ModCompatibility>
+  installOrUpdateMod(
+    onProgress?: (progress: ModInstallProgress) => void,
+    compatibilityOverride?: ModInstallCompatibilityOverride
+  ): Promise<NativeResult>
   cancelModInstall(): Promise<boolean>
   getLocalModSource(): Promise<LocalModSourceStatus>
   openLocalModFilePicker(): Promise<void>
-  installLocalMod(onProgress?: (progress: ModInstallProgress) => void): Promise<NativeResult>
+  installLocalMod(
+    onProgress?: (progress: ModInstallProgress) => void,
+    compatibilityOverride?: ModInstallCompatibilityOverride
+  ): Promise<NativeResult>
   restoreModBackup(): Promise<NativeResult>
   openModExportFilePicker(): Promise<void>
 
@@ -150,5 +160,4 @@ export interface PlatformBridge {
   copyText(text: string): Promise<void>
   shareText(text: string): Promise<void>
   listGamePackages(): Promise<GamePackageInfo[]>
-  getLanScanTargets(): Promise<LanScanTargets>
 }

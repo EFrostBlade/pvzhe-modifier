@@ -1,6 +1,6 @@
 import type { PlatformBridge } from './bridge'
 
-const MOD_PATH = '/sdcard/PVZHybridR/Mods/WsCheat.pck'
+const MOD_PATH = '游戏 user://Mods/WsCheat.pmod'
 
 export const webBridge: PlatformBridge = {
   platform: 'web',
@@ -20,13 +20,16 @@ export const webBridge: PlatformBridge = {
     }
   },
   async getModBackupStatus() {
-    return { available: false, message: '浏览器预览模式不支持 PCK 回退' }
+    return { available: false, message: '浏览器预览模式不支持 pmod 回退' }
   },
   async getModDownloadResumeStatus() {
-    return { available: false, downloadedBytes: 0, message: '浏览器预览模式不支持 PCK 续传' }
+    return { available: false, downloadedBytes: 0, message: '浏览器预览模式不支持 pmod 续传' }
   },
   async getModExportStatus() {
-    return { state: 'idle' as const, displayName: '', size: 0, message: '浏览器预览模式不支持 PCK 导出' }
+    return { state: 'idle' as const, displayName: '', size: 0, message: '浏览器预览模式不支持 pmod 导出' }
+  },
+  async checkModCompatibility() {
+    return { compatible: true, gameVersion: '', supportedGameVersions: [], source: 'unknown' as const, packageSha256: '' }
   },
   async installOrUpdateMod() {
     return { success: false, message: '浏览器预览模式不支持安装 Mod' }
@@ -35,19 +38,19 @@ export const webBridge: PlatformBridge = {
     return false
   },
   async getLocalModSource() {
-    return { selected: false, displayName: '', size: 0, message: '浏览器预览模式不支持本地 PCK' }
+    return { selected: false, displayName: '', size: 0, message: '浏览器预览模式不支持本地 pmod' }
   },
   async openLocalModFilePicker() {
-    window.alert('请在 Android App 中选择本地 WsCheat.pck')
+    window.alert('请在 Android App 中选择本地 WsCheat.pmod')
   },
   async installLocalMod() {
-    return { success: false, message: '浏览器预览模式不支持安装本地 PCK' }
+    return { success: false, message: '浏览器预览模式不支持安装本地 pmod' }
   },
   async restoreModBackup() {
-    return { success: false, message: '浏览器预览模式不支持 PCK 回退' }
+    return { success: false, message: '浏览器预览模式不支持 pmod 回退' }
   },
   async openModExportFilePicker() {
-    window.alert('请在 Android App 中导出当前 WsCheat.pck')
+    window.alert('pmod 回退和导出由游戏内 Mod 管理器处理')
   },
   async checkStoragePermission() {
     return { granted: false, mode: 'none' }
@@ -103,8 +106,5 @@ export const webBridge: PlatformBridge = {
   },
   async listGamePackages() {
     return []
-  },
-  async getLanScanTargets() {
-    return { networks: [], hosts: [] }
   }
 }
